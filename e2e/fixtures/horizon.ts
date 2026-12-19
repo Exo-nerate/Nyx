@@ -40,6 +40,9 @@ export interface HorizonScenario {
   /** payments: one sent + one received row, plus an older page behind
    * "Load more". empty: no rows. */
   history?: "payments" | "empty";
+  /** funded: one claimable native balance and one expired issued balance.
+   * empty: no rows. */
+  claimables?: "funded" | "empty";
   /** What POST /transactions returns when a spec confirms a send/trustline. */
   submit?: "success" | "no-trustline";
 }
@@ -373,6 +376,49 @@ function historyFixture(accountId: string, cursor: string | null) {
   };
 }
 
+function claimableBalancesFixture(accountId: string) {
+  return {
+    _links: { self: { href: `https://${HORIZON_HOST}/claimable_balances` } },
+    _embedded: {
+      records: [
+        {
+          _links: {
+            self: { href: `https://${HORIZON_HOST}/claimable_balances/cb-1` },
+          },
+          id: "cb-1",
+          paging_token: "cb-1",
+          asset: "native",
+          amount: "3.5000000",
+          sponsor: COUNTERPARTY,
+          last_modified_ledger: 123456,
+          last_modified_time: "2026-01-01T00:00:00Z",
+          claimants: [{ destination: accountId, predicate: { unconditional: true } }],
+        },
+        {
+          _links: {
+            self: { href: `https://${HORIZON_HOST}/claimable_balances/cb-2` },
+          },
+          id: "cb-2",
+          paging_token: "cb-2",
+          asset: `AIR:${TEST_ISSUER}`,
+          amount: "12.2500000",
+          last_modified_ledger: 123457,
+          last_modified_time: "2026-01-02T00:00:00Z",
+          claimants: [
+            {
+              destination: accountId,
+              predicate: {
+                abs_before: "2020-01-01T00:00:00Z",
+                abs_before_epoch: "1577836800",
+              },
+            },
+          ],
+        },
+      ],
+    },
+  };
+}
+
 function problem(status: number, title: string, detail: string) {
   return {
     type: `https://stellar.org/horizon-errors/${title.toLowerCase().replace(/\s+/g, "_")}`,
@@ -394,6 +440,7 @@ export async function mockHorizon(
 ): Promise<HorizonMock> {
   const account = scenario.account ?? "funded";
   const history = scenario.history ?? "empty";
+  const claimables = scenario.claimables ?? "empty";
   const submit = scenario.submit ?? "success";
   const blockedExternal: string[] = [];
   const unexpectedHorizon: string[] = [];
@@ -504,10 +551,16 @@ export async function mockHorizon(
       segments.length === 1 &&
       segments[0] === "claimable_balances"
     ) {
-      await fulfillJson(route, 200, {
-        _links: { self: { href: url.href } },
-        _embedded: { records: [] },
-      });
+      await fulfillJson(
+        route,
+        200,
+        claimables === "funded"
+          ? claimableBalancesFixture(url.searchParams.get("claimant") ?? "")
+          : {
+              _links: { self: { href: url.href } },
+              _embedded: { records: [] },
+            }
+      );
       return;
     }
 
