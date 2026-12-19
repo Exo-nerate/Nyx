@@ -8,6 +8,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Live incoming-payment watcher** (`lib/stellar/watcher.ts`): read-only
+  cursor-based Horizon polling with persisted cursor, dedupe by transaction
+  hash + operation index, exact BigInt stroop totals, jittered exponential
+  backoff, hidden-tab pause, capped catch-up with a "showing latest" notice,
+  and periodic reconciliation against the authoritative account. The header
+  shows Live / Reconnecting / Offline; balances and activity update without
+  a reload. Single subscription per account+network; stopped on lock.
 - **Privacy and network-observability design** (`docs/privacy.md`): request
   inventory with identifiers and observers, data-flow by locked/unlocked/
   background state, minimisation options with trade-offs, draft user-facing
