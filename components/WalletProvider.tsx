@@ -39,10 +39,38 @@ import {
   saveAccountLabel,
 } from "../lib/account-label";
 
-/**
- * Where the self-custody wallet is in its lifecycle, independent of the
- * Horizon account state. The gate in `WalletGate` routes on this value.
- */
+import { stellarConfig } from "../lib/stellar/config";
+import {
+  createHorizonTransport,
+  createLocalStorageCursorStore,
+  eventDedupeKey,
+  WatcherRegistry,
+  type ConnectionState,
+  type WatcherEvent,
+} from "../lib/stellar/watcher";
+
+/** One shared watcher registry: route changes never multiply subscriptions. */
+const watcherRegistry = new WatcherRegistry();
+
+/** Keep the in-memory live event list bounded; older rows come from Horizon. */
+const MAX_LIVE_EVENTS = 100;
+
+function mergeLiveEvents(
+  previous: WatcherEvent[],
+  incoming: WatcherEvent[]
+): WatcherEvent[] {
+  if (incoming.length === 0) return previous;
+  const seen = new Set(previous.map(eventDedupeKey));
+  const merged = [...previous];
+  for (const event of incoming) {
+    const key = eventDedupeKey(event);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(event);
+  }
+  return merged.slice(-MAX_LIVE_EVENTS);
+}
+
 type WalletStatus = "checking" | "none" | "locked" | "unlocked";
 
 /** Horizon/account state shown on the dashboard once unlocked. */

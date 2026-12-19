@@ -34,6 +34,7 @@ export function BalanceList() {
     error,
     refresh,
     walletStatus,
+    watcherNotice,
   } = useWallet();
   const [funding, setFunding] = useState<FundingState>("idle");
   const [message, setMessage] = useState<string | null>(null);

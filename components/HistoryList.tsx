@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Card, CardTitle } from "./ui/Card";
 import { Button } from "./ui/Button";
 import { useWallet } from "./WalletProvider";
@@ -11,7 +11,7 @@ import { explainHistoryFailure } from "../lib/stellar/history-errors";
 import { formatAbsoluteHistoryTime, formatRelativeHistoryTime, groupHistoryEntries } from "../lib/history/grouping";
 
 export function HistoryList() {
-  const { publicKey, friendlyError } = useWallet();
+  const { publicKey, friendlyError, liveEvents = [] } = useWallet();
   const [entries, setEntries] = useState<HistoryEntry[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
