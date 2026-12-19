@@ -377,6 +377,6 @@ export function BalanceList() {
           is returned when you remove trustlines or offers.
         </p>
       )}
-    </>
+    </Card>
   );
 }
