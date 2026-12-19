@@ -278,7 +278,7 @@ export interface HistoryPage {
 interface PaymentLike {
   id: string;
   paging_token?: string;
-  type_contains?: string;
+  type?: string;
   transaction_hash: string;
   transaction_successful: boolean;
   created_at: string;
@@ -308,7 +308,7 @@ export async function fetchHistoryPage(
   const page = await withReadRetry(() => withTimeout(call.call()));
 
   const records = (page.records as unknown as PaymentLike[]).filter(
-    (p) => p.type_contains === "payment" && p.from && p.to
+    (p) => p.type === "payment" && p.from && p.to
   );
 
   // Memos live on the parent transaction: fetch unique hashes in parallel,
