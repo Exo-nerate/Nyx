@@ -4,7 +4,7 @@ vi.mock("../lib/stellar/config", () => ({
   stellarConfig: { networkPassphrase: "test-passphrase", name: "testnet", rpcUrl: "https://rpc.example.test" },
 }));
 
-import { pollSorobanHealth } from "../lib/stellar/health";
+import { pollSorobanHealth, shouldAutoPollRpcHealth } from "../lib/stellar/health";
 
 const NOW = Date.parse("2026-12-19T09:00:00.000Z");
 function transport(overrides: Record<string, unknown> = {}) {
@@ -52,5 +52,20 @@ describe("pollSorobanHealth", () => {
       getLatestLedger: { sequence: 123 },
     }), NOW);
     expect(result.status).toBe("unknown");
+  });
+});
+
+describe("shouldAutoPollRpcHealth", () => {
+  it("polls only on Soroban routes while unlocked", () => {
+    expect(shouldAutoPollRpcHealth("/contracts", "unlocked")).toBe(true);
+    expect(shouldAutoPollRpcHealth("/streams", "unlocked")).toBe(true);
+    expect(shouldAutoPollRpcHealth("/swap", "unlocked")).toBe(true);
+  });
+  it("does not poll on locked or non-Soroban routes", () => {
+    expect(shouldAutoPollRpcHealth("/", "unlocked")).toBe(false);
+    expect(shouldAutoPollRpcHealth("/send", "unlocked")).toBe(false);
+    expect(shouldAutoPollRpcHealth("/contracts", "locked")).toBe(false);
+    expect(shouldAutoPollRpcHealth("/contracts", "none")).toBe(false);
+    expect(shouldAutoPollRpcHealth(null, "unlocked")).toBe(false);
   });
 });

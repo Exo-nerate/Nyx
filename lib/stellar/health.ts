@@ -21,6 +21,15 @@ async function defaultTransport(method: string): Promise<unknown> {
   if (!payload || typeof payload !== "object" || !("result" in payload)) throw new Error("RPC endpoint returned an invalid response.");
   return (payload as { result: unknown }).result;
 }
+// Routes where Soroban RPC is actually used. The health heartbeat only
+// auto-polls on these routes; everywhere else (and when locked) it is
+// manual-only, so we do not leak RPC requests from locked or unrelated pages.
+export const SOROBAN_ROUTES = new Set(["/contracts", "/streams", "/swap"]);
+
+export function shouldAutoPollRpcHealth(pathname: string | null, walletStatus: string): boolean {
+  return walletStatus === "unlocked" && pathname !== null && SOROBAN_ROUTES.has(pathname);
+}
+
 export async function pollSorobanHealth(transport: RpcTransport = defaultTransport, now = Date.now()): Promise<RpcHealthResult> {
   try {
     const [health, ledger, network] = await Promise.all([
