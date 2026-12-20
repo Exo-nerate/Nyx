@@ -38,9 +38,10 @@ test("sent and received rows render with memo, counterparty, failed badge", asyn
       `to ${COUNTERPARTY.slice(0, 6)}…${COUNTERPARTY.slice(-4)} · e2e memo`
     )
   ).toBeVisible();
-  await expect(
-    activity.getByRole("link", { name: "view in explorer" }).first()
-  ).toHaveAttribute("href", `https://stellar.expert/explorer/testnet/tx/${SENT_TX_HASH}`);
+  await expect(activity.getByRole("link", { name: "view in explorer" }).first()).toHaveAttribute(
+    "href",
+    `https://stellar.expert/explorer/testnet/tx/${SENT_TX_HASH}`
+  );
 
   // Received-but-failed row: plus amount, counterparty, badge, no link.
   await expect(activity.getByText("+2.5000000 XLM")).toBeVisible();
@@ -50,7 +51,8 @@ test("sent and received rows render with memo, counterparty, failed badge", asyn
       .nth(1)
       .getByText(`from ${COUNTERPARTY.slice(0, 6)}…${COUNTERPARTY.slice(-4)}`)
   ).toBeVisible();
-  await expect(activity.getByRole("button", { name: /^failed/ })).toBeVisible();
+  // Failed badge is now an expandable details button (#229).
+  await expect(activity.getByRole("button", { name: "failed · details" })).toBeVisible();
   await expect(activity.locator("li")).toHaveCount(20);
 
   expect(horizon.unexpectedHorizon).toEqual([]);

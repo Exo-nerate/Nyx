@@ -4,12 +4,15 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 
 import { Button } from "../../components/ui/Button";
+import { DisplayPreferences } from "../../components/DisplayPreferences";
 import { Card, CardTitle } from "../../components/ui/Card";
 import { HORIZON_TIMEOUT_MS, withTimeout } from "../../lib/stellar/client";
 import { stellarConfig } from "../../lib/stellar/config";
 import { friendlyErrorMessage } from "../../lib/errors";
 import { Input } from "../../components/ui/Input";
 import { useWallet } from "../../components/WalletProvider";
+import { SecurityActivity } from "../../components/SecurityActivity";
+import { recordSecurityEvent } from "../../lib/wallet/security-log";
 import {
   accountSummaryFilename,
   buildAccountSummary,
@@ -96,13 +99,19 @@ export default function StatusPage() {
       link.download = accountSummaryFilename(stellarConfig.name, publicKey);
       link.click();
       window.setTimeout(() => URL.revokeObjectURL(url), 0);
+      // Recorded as "started", honestly: the browser may still cancel
+      // the save, and Nyx cannot observe whether the file landed. The
+      // entry carries no address, balance, or filename.
+      recordSecurityEvent({ type: "account_summary_download_started" });
     } catch (e) {
+      recordSecurityEvent({ type: "account_summary_download_failed" });
       setExportError(friendlyErrorMessage(e, "Could not build the account summary."));
     }
   };
 
   return (
-    <div className="flex flex-col gap-5">
+    <div className="flex flex-col gap-[var(--nyx-list-gap)]">
+      <DisplayPreferences />
       <Card>
         <CardTitle>Status</CardTitle>
         <p className="text-sm text-dim">
@@ -236,6 +245,8 @@ export default function StatusPage() {
           </p>
         )}
       </Card>
+
+      <SecurityActivity />
 
       <div className="text-center">
         <Link
