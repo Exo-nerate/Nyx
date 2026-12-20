@@ -1,8 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { usePathname } from "next/navigation";
 import { stellarConfig } from "../lib/stellar/config";
-import { pollSorobanHealth, type RpcHealthResult } from "../lib/stellar/health";
+import { pollSorobanHealth, shouldAutoPollRpcHealth, type RpcHealthResult } from "../lib/stellar/health";
+import { useWallet } from "./WalletProvider";
 
 const LABELS: Record<RpcHealthResult["status"], string> = {
   healthy: "RPC healthy", lagging: "RPC lagging", unreachable: "RPC unreachable",
@@ -15,12 +17,28 @@ const TONES: Record<RpcHealthResult["status"], string> = {
 };
 
 export function RpcHealthBadge() {
+  const pathname = usePathname();
+  const { walletStatus } = useWallet();
   const [result, setResult] = useState<RpcHealthResult>({
     status: "unreachable", checkedAt: null, error: "Not checked yet",
   });
   const [expanded, setExpanded] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const autoPoll = shouldAutoPollRpcHealth(pathname, walletStatus);
+
+  const runCheck = useCallback(async () => {
+    setChecking(true);
+    try {
+      const next = await pollSorobanHealth();
+      setResult(next);
+      return next;
+    } finally {
+      setChecking(false);
+    }
+  }, []);
 
   useEffect(() => {
+    if (!autoPoll) return;
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let failures = 0;
@@ -35,7 +53,7 @@ export function RpcHealthBadge() {
       if (stopped) return;
       setResult(next);
       failures = next.status === "unreachable" ? failures + 1 : 0;
-      const base = failures ? Math.min(120_000, 10_000 * 2 ** Math.min(failures, 4)) : 10_000;
+      const base = failures ? Math.min(120_000, 10_000 * 2 ** Math.min(failures, 4)) : 30_000;
       schedule(Math.round(base * (0.9 + Math.random() * 0.2)));
     };
     const onVisibility = () => {
@@ -53,10 +71,8 @@ export function RpcHealthBadge() {
       if (timer) clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, []);
+  }, [autoPoll]);
 
-  // checkedAt is captured when the poll completes, keeping render pure while
-  // showing the ledger age relative to the same observation.
   const age = result.ledgerCloseTime !== undefined && result.checkedAt !== null
     ? Math.max(0, Math.floor(result.checkedAt / 1000 - result.ledgerCloseTime))
     : null;
@@ -76,6 +92,15 @@ export function RpcHealthBadge() {
           <p className="mt-1"><span className="font-medium">Network:</span> {result.network ?? "Unverified"} / {stellarConfig.name}</p>
           <p className="mt-1 text-dim">Last checked: {result.checkedAt ? new Date(result.checkedAt).toLocaleTimeString() : "Not yet checked"}</p>
           {result.error && <p className="mt-1 text-danger">{result.error}</p>}
+          <div className="mt-2 flex items-center justify-between">
+            <button type="button" onClick={() => void runCheck()} disabled={checking}
+              className="rounded-lg border border-blush-200 px-2 py-1 text-xs font-medium text-ink disabled:opacity-50">
+              {checking ? "Checking…" : "Check now"}
+            </button>
+            {!autoPoll && (
+              <span className="text-dim">Auto-check paused on this page.</span>
+            )}
+          </div>
         </div>
       )}
       <span className="sr-only" aria-live="polite">{LABELS[result.status]}. {result.error ?? ""}</span>
