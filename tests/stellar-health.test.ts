@@ -59,7 +59,7 @@ describe("shouldAutoPollRpcHealth", () => {
   it("polls only on Soroban routes while unlocked", () => {
     expect(shouldAutoPollRpcHealth("/contracts", "unlocked")).toBe(true);
     expect(shouldAutoPollRpcHealth("/streams", "unlocked")).toBe(true);
-    expect(shouldAutoPollRpcHealth("/swap", "unlocked")).toBe(true);
+    expect(shouldAutoPollRpcHealth("/swap", "unlocked")).toBe(false);
   });
   it("does not poll on locked or non-Soroban routes", () => {
     expect(shouldAutoPollRpcHealth("/", "unlocked")).toBe(false);

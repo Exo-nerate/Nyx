@@ -24,7 +24,7 @@ async function defaultTransport(method: string): Promise<unknown> {
 // Routes where Soroban RPC is actually used. The health heartbeat only
 // auto-polls on these routes; everywhere else (and when locked) it is
 // manual-only, so we do not leak RPC requests from locked or unrelated pages.
-export const SOROBAN_ROUTES = new Set(["/contracts", "/streams", "/swap"]);
+export const SOROBAN_ROUTES = new Set(["/contracts", "/streams"]);
 
 export function shouldAutoPollRpcHealth(pathname: string | null, walletStatus: string): boolean {
   return walletStatus === "unlocked" && pathname !== null && SOROBAN_ROUTES.has(pathname);
