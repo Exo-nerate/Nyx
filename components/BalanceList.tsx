@@ -34,7 +34,7 @@ const MAX_CONFIRM_POLLS = 6;
  * Balances dashboard card: XLM and issued assets, with the reserved XLM
  * explained so users know why spendable is lower than total.
  */
-export function BalanceList() {
+export function BalanceList({ previouslyFunded: _previouslyFunded }: { previouslyFunded?: boolean } = {}) {
   const {
     balances,
     reserve,
