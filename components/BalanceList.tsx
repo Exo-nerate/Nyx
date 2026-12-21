@@ -4,9 +4,16 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import { Card, CardTitle } from "./ui/Card";
 import { Badge } from "./ui/Badge";
+import { ExternalLink } from "./ui/ExternalLink";
+import { AssetDetail } from "./AssetDetail";
 import { useWallet } from "./WalletProvider";
-import { compareAmounts, stroopsToAmount } from "../lib/stellar/validation";
-import { stellarConfig } from "../lib/stellar/config";
+import {
+  compareAmounts,
+  stroopsToAmount,
+  subtractAmounts,
+} from "../lib/stellar/validation";
+import { friendbotAccountUrl, stellarConfig } from "../lib/stellar/config";
+import type { Balance } from "../lib/stellar/account";
 import { MIN_REFRESH_INTERVAL_MS } from "../lib/stellar/client";
 import {
   confirmFriendbotFunding,
@@ -14,16 +21,13 @@ import {
   requestFriendbotFunding,
   type FriendbotOutcome,
 } from "../lib/stellar/friendbot";
+import { deriveAccountLifecycle } from "../lib/stellar/lifecycle";
+import { ESTIMATED_BASE_RESERVE_STROOPS } from "../lib/stellar/reserves";
 import {
-  assetKey,
-  createHorizonOrderbookTransport,
-  DEFAULT_STALE_AFTER_MS,
-  formatDisplayValue,
-  MIN_PRICE_REFRESH_INTERVAL_MS,
-  ValuationStore,
-  valuatePortfolio,
-  type ValuationView,
-} from "../lib/stellar/valuation";
+  assetMetadataKey,
+  loadAssetMetadata,
+  type AssetMetadata,
+} from "../lib/stellar/asset-metadata";
 
 type FundingState = "idle" | "requesting" | "confirming" | "funded" | "failed";
 
@@ -31,10 +35,108 @@ type FundingState = "idle" | "requesting" | "confirming" | "funded" | "failed";
 const MAX_CONFIRM_POLLS = 6;
 
 /**
+ * Async issuer-metadata enrichment (issue #45). Rendering never waits on
+ * this: rows render bare (code+issuer) and gain issuer-declared
+ * name/description/logo only when the stellar.toml lookup resolves.
+ * Failures degrade to the bare row; expired-cache results arrive with
+ * `stale` set and are labelled as such below.
+ */
+function useAssetMetadata(assets: { code: string; issuer: string }[]) {
+  const [metadata, setMetadata] = useState<Map<string, AssetMetadata>>(new Map());
+  const key = assets.map((a) => `${a.code}:${a.issuer}`).join(",");
+  const [previousKey, setPreviousKey] = useState(key);
+  if (previousKey !== key) {
+    // Asset set changed: drop old enrichment rather than risk showing one
+    // asset's metadata against another while the refetch is in flight.
+    setPreviousKey(key);
+    setMetadata(new Map());
+  }
+  useEffect(() => {
+    if (key === "") return;
+    let alive = true;
+    const requested = key.split(",").map((pair) => {
+      const [code, issuer] = pair.split(":");
+      return { code, issuer };
+    });
+    loadAssetMetadata(requested)
+      .then((loaded) => {
+        if (alive) setMetadata(loaded);
+      })
+      .catch(() => undefined); // enrichment is optional; bare rows stand
+    return () => {
+      alive = false;
+    };
+  }, [key]);
+  return metadata;
+}
+
+/**
+ * Issuer-declared metadata for one row, as plain text only. The
+ * code+issuer above it remains the asset's identity; this is labelled
+ * unverified with its source domain, and stale cache is labelled stale.
+ */
+function AssetMetadataDetails({
+  metadata,
+  code,
+}: {
+  metadata?: AssetMetadata;
+  code: string;
+}) {
+  const [failedImageSrc, setFailedImageSrc] = useState<string | null>(null);
+  if (!metadata) return null;
+  const showImage = metadata.imageUrl && failedImageSrc !== metadata.imageUrl;
+  return (
+    <div className="mt-1 flex items-start gap-2">
+      {showImage && (
+        // Plain <img>, not next/image: the URL is issuer-declared at
+        // runtime (already validated HTTPS + same registrable domain in
+        // lib/stellar/asset-metadata.ts), so it cannot be allowlisted in
+        // next.config, and the optimizer must not proxy it.
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src={metadata.imageUrl}
+          alt={`${metadata.name ?? code} logo (issuer-declared)`}
+          width={32}
+          height={32}
+          loading="lazy"
+          decoding="async"
+          referrerPolicy="no-referrer"
+          onError={() => setFailedImageSrc(metadata.imageUrl ?? null)}
+          className="h-8 w-8 shrink-0 rounded object-contain"
+        />
+      )}
+      <div className="min-w-0">
+        {metadata.name && <p className="text-xs font-medium text-ink">{metadata.name}</p>}
+        {metadata.description && (
+          <p className="text-xs text-dim">{metadata.description}</p>
+        )}
+        {(metadata.organizationName || metadata.organizationDescription) && (
+          <p className="text-xs text-dim">
+            Organisation:{" "}
+            {[metadata.organizationName, metadata.organizationDescription]
+              .filter(Boolean)
+              .join(" — ")}
+          </p>
+        )}
+        <p className="text-xs text-dim">
+          Issuer-declared via {metadata.homeDomain} — unverified
+          {metadata.stale ? " · cached copy, refresh failed (stale)" : ""}
+        </p>
+      </div>
+    </div>
+  );
+}
+
+/**
  * Balances dashboard card: XLM and issued assets, with the reserved XLM
  * explained so users know why spendable is lower than total.
  */
-export function BalanceList() {
+export function BalanceList({
+  previouslyFunded: previouslyFundedProp,
+}: {
+  /** Dashboard-coordinated "was funded this view" (merged detection). */
+  previouslyFunded?: boolean;
+} = {}) {
   const {
     balances,
     reserve,
@@ -48,23 +150,11 @@ export function BalanceList() {
   } = useWallet();
   const [funding, setFunding] = useState<FundingState>("idle");
   const [message, setMessage] = useState<string | null>(null);
-  const [valuationView, setValuationView] = useState<ValuationView | null>(null);
-  const assetSignatureRef = useRef("");
-  const valuationEnabled = stellarConfig.name === "testnet";
-  const valuationCurrency = "XLM";
-  const valuationPrecision = 7;
-  const valuationStore = useMemo(
-    () =>
-      new ValuationStore({
-        transport: createHorizonOrderbookTransport({
-          horizonUrl: stellarConfig.horizonUrl,
-        }),
-        network: stellarConfig.name,
-        refreshIntervalMs: MIN_PRICE_REFRESH_INTERVAL_MS,
-        staleAfterMs: DEFAULT_STALE_AFTER_MS,
-      }),
-    []
-  );
+  // Merged-while-viewing: Horizon 404 alone cannot distinguish a merge
+  // from a never-funded account, so remember (this unlocked view only)
+  // that the account was funded. Reset on lock below.
+  const [wasFunded, setWasFunded] = useState(false);
+  const [selectedAsset, setSelectedAsset] = useState<Balance | null>(null);
   const aliveRef = useRef(true);
   const busyRef = useRef(false);
   const runRef = useRef(0);
@@ -74,7 +164,11 @@ export function BalanceList() {
   // wait below checks it before refreshing again.
   useEffect(() => {
     notFundedRef.current = notFunded;
-  }, [notFunded]);
+    if (!notFunded && (reserve !== null || balances.length > 0)) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- recording observed funded state for merged detection
+      setWasFunded(true);
+    }
+  }, [notFunded, reserve, balances.length]);
 
   useEffect(() => {
     aliveRef.current = walletStatus === "unlocked";
@@ -88,6 +182,7 @@ export function BalanceList() {
       // eslint-disable-next-line react-hooks/set-state-in-effect -- reset on lock, an external session change
       setFunding("idle");
       setMessage(null);
+      setWasFunded(false);
     }
     return () => {
       aliveRef.current = false;
@@ -198,31 +293,73 @@ export function BalanceList() {
     }
   }
 
+  const assetMetadata = useAssetMetadata(
+    balances
+      .filter((b) => b.assetCode !== "native" && b.assetIssuer)
+      .map((b) => ({ code: b.assetCode, issuer: b.assetIssuer! }))
+  );
+
+  const lifecycle = deriveAccountLifecycle({
+    notFunded,
+    accountKnown: reserve !== null || balances.length > 0,
+    previouslyFunded: previouslyFundedProp ?? wasFunded,
+    balances,
+    reserve,
+    // Unfunded accounts have no reserve breakdown yet; the labelled
+    // estimated fallback from reserves.ts is the only figure shown.
+    baseReserveStroops:
+      reserve?.breakdown?.baseReserveStroops ?? ESTIMATED_BASE_RESERVE_STROOPS,
+    baseReserveEstimated: reserve ? reserve.estimated : true,
+    networkName: stellarConfig.name,
+    friendbotAvailable: Boolean(stellarConfig.friendbotUrl),
+  });
+
   if (notFunded && publicKey) {
     const busy = funding === "requesting" || funding === "confirming";
+    const merged = lifecycle.state === "merged-closed";
     return (
       <Card>
         <CardTitle>Balance</CardTitle>
-        {watcherNotice && (
-          <p className="mb-2 text-xs text-dim" role="status">
-            {watcherNotice}
+        <p className="text-sm font-medium text-ink">{lifecycle.headline}</p>
+        <p className="mt-1 text-sm text-dim" role={merged ? "alert" : "status"}>
+          {lifecycle.description}
+        </p>
+        {friendbotAccountUrl(publicKey) && (
+          <ExternalLink
+            className="mt-3 inline-block text-sm font-medium text-blush-500 hover:text-blush-600"
+            href={friendbotAccountUrl(publicKey)!}
+          >
+            Fund this account with Friendbot →
+          </ExternalLink>
+        )}
+        <p className="mt-2 text-sm text-dim">{lifecycle.action}</p>
+        {lifecycle.minimumStartingBalance && (
+          <p className="mt-2 text-xs text-dim">
+            Minimum starting balance: {lifecycle.minimumStartingBalance} XLM (2 ×{" "}
+            {lifecycle.baseReserve} XLM base reserve
+            {lifecycle.estimatedReserve ? ", estimated" : ""}).
           </p>
         )}
-        <p className="text-sm text-dim">
-          This account doesn&apos;t exist on the {stellarConfig.name} network yet. Stellar
-          accounts must hold a small starting balance before they can receive anything.
+        <p className="mt-3 break-all font-mono text-xs text-ink">{publicKey}</p>
+        <p className="mt-1 text-xs text-dim">
+          This public address is safe to share; the QR code for it is on the Receive
+          screen. Never share your secret key or seed phrase.
         </p>
-        {stellarConfig.friendbotUrl && (
-          <>
-            <p className="mt-2 text-sm text-dim">
-              Friendbot is testnet-only play money with no real value. It never appears on
-              mainnet.
-            </p>
+        <div className="mt-3 flex flex-wrap items-center gap-4">
+          <button
+            type="button"
+            disabled={busy || status === "loading"}
+            onClick={() => void refresh()}
+            className="inline-flex min-h-[var(--nyx-control-min-height)] items-center text-sm font-medium text-blush-700 underline underline-offset-2 hover:text-blush-600 disabled:opacity-50"
+          >
+            Refresh
+          </button>
+          {stellarConfig.friendbotUrl && (
             <button
               type="button"
               disabled={busy}
               onClick={() => void fund()}
-              className="mt-3 text-sm font-medium text-blush-500 hover:text-blush-600 disabled:opacity-50"
+              className="inline-flex min-h-[var(--nyx-control-min-height)] items-center text-sm font-medium text-blush-700 underline underline-offset-2 hover:text-blush-600 disabled:opacity-50"
             >
               {funding === "requesting"
                 ? "Asking Friendbot…"
@@ -230,14 +367,25 @@ export function BalanceList() {
                   ? "Waiting for your balance…"
                   : funding === "failed"
                     ? "Try Friendbot again"
-                    : "Fund this account with Friendbot"}
+                    : merged
+                      ? "Fund this address again with Friendbot"
+                      : "Fund this account with Friendbot"}
             </button>
-            {message && (
-              <p className="mt-2 text-sm text-dim" role="status">
-                {message}
-              </p>
-            )}
-          </>
+          )}
+        </div>
+        {stellarConfig.friendbotUrl && (
+          <p className="mt-2 text-xs text-dim">
+            Friendbot is testnet-only play money with no real value. It never appears on
+            mainnet.
+            {merged
+              ? " Only fund again after refreshing — if the account was merged, this creates a fresh account without the old trustlines."
+              : ""}
+          </p>
+        )}
+        {message && (
+          <p className="mt-2 text-sm text-dim" role="status">
+            {message}
+          </p>
         )}
       </Card>
     );
@@ -246,10 +394,12 @@ export function BalanceList() {
   const breakdown = reserve?.breakdown;
   return (
     <Card>
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
         <CardTitle>Balance</CardTitle>
         {status === "loading" && balances.length > 0 && (
-          <span className="text-xs text-dim">Refreshing…</span>
+          <span role="status" aria-live="polite" className="text-xs text-dim">
+            Refreshing…
+          </span>
         )}
       </div>
       {status === "error" && error && (
@@ -257,6 +407,17 @@ export function BalanceList() {
           Could not load balances: {error}
         </p>
       )}
+      {(lifecycle.state === "funded-below-reserve" || lifecycle.exactlyAtReserve) &&
+        status !== "error" && (
+          <div
+            className="mb-3 rounded-xl border border-blush-200 bg-blush-50 px-3 py-2"
+            role={lifecycle.state === "funded-below-reserve" ? "alert" : "status"}
+          >
+            <p className="text-sm font-medium text-ink">{lifecycle.headline}</p>
+            <p className="mt-1 text-sm text-dim">{lifecycle.description}</p>
+            <p className="mt-1 text-sm text-dim">{lifecycle.action}</p>
+          </div>
+        )}
       {status === "loading" && balances.length === 0 ? (
         <p className="text-sm text-dim" role="status">
           Loading balances…
@@ -285,7 +446,7 @@ export function BalanceList() {
                       <Badge tone="neutral">{b.assetIssuer?.slice(0, 8)}…</Badge>
                     )}
                   </div>
-                  <div className="text-right">
+                  <div className="min-w-0 text-right">
                     <p
                       className={`text-sm font-medium ${availablePositive ? "text-ink" : "text-dim"}`}
                     >
@@ -293,10 +454,28 @@ export function BalanceList() {
                     </p>
                     <p className="text-xs text-dim">of {b.total} total</p>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedAsset(b)}
+                    className="inline-flex min-h-[var(--nyx-control-min-height)] items-center text-xs font-medium text-blush-600 hover:text-blush-700"
+                    aria-label={`View ${isXlm ? "XLM" : b.assetCode} asset details`}
+                  >
+                    Details
+                  </button>
                 </div>
+                {!isXlm && (
+                  <AssetMetadataDetails
+                    code={b.assetCode}
+                    metadata={
+                      b.assetIssuer
+                        ? assetMetadata.get(assetMetadataKey(b.assetCode, b.assetIssuer))
+                        : undefined
+                    }
+                  />
+                )}
                 {assetBreakdown && (
                   <details className="mt-1">
-                    <summary className="cursor-pointer text-xs font-medium text-blush-500">
+                    <summary className="cursor-pointer py-1 text-xs font-medium text-blush-700 underline underline-offset-2">
                       Why isn&apos;t it all available?
                     </summary>
                     <dl className="mt-2 space-y-1 text-xs text-dim">
@@ -382,6 +561,17 @@ export function BalanceList() {
           {reserve.estimated ? ", estimated" : ""}). Reserved XLM can&apos;t be sent but
           is returned when you remove trustlines or offers.
         </p>
+      )}
+      {selectedAsset && (
+        <AssetDetail
+          assetCode={
+            selectedAsset.assetCode === "native" ? "XLM" : selectedAsset.assetCode
+          }
+          assetIssuer={selectedAsset.assetIssuer}
+          balance={selectedAsset.total}
+          limit={selectedAsset.limit}
+          onClose={() => setSelectedAsset(null)}
+        />
       )}
     </Card>
   );

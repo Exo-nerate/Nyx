@@ -6,13 +6,17 @@ contributors can start quickly.
 
 ## Local setup
 
-1. Node.js 18.17+ and npm 9+.
-2. `npm ci` (dependencies are pinned to exact versions).
-3. `npm run dev` — the app runs against public testnet Horizon; no API keys
+1. Install **Node.js `>= 22.12.0`** (matching `engines.node` in `package.json`)
+   and npm `>= 10`.
+2. Run `npm ci` (dependencies are pinned to exact versions).
+3. Copy `.env.example` to `.env.local` if you want to override defaults
+   (`NEXT_PUBLIC_STELLAR_NETWORK=testnet` is the default; validated at startup
+   in `lib/env.ts`).
+4. Run `npm run dev` — the app runs against public testnet Horizon; no API keys
    needed.
-4. On first visit Nyx takes you to **/create** to generate a wallet (no
-   browser extension needed). Fund the account with
-   [Friendbot](https://friendbot.stellar.org), or pick **Import an existing
+5. On first visit Nyx takes you to **/create** to generate a wallet (no
+   browser extension needed). Fund the account with the in-app Friendbot button
+   or [Friendbot](https://friendbot.stellar.org), or pick **Import an existing
    secret key** to reuse a testnet account you already hold.
 
 ## Before opening a PR
@@ -21,11 +25,39 @@ contributors can start quickly.
 npm run lint
 npm run typecheck
 npm test
+npm run format:check
 npm run build
 ```
 
-All four must pass; CI runs the same set (plus `npm audit`). Pre-commit
-hooks auto-format staged files with Prettier and run ESLint fixes.
+All five must pass; CI runs lint, typecheck, tests, `npm audit`, and build on
+every push and PR. Pre-commit hooks (Husky + lint-staged) auto-format staged
+files with Prettier and run ESLint fixes.
+
+## First-PR guide
+
+1. **Check boundaries first:** Read the architecture & maintainer-only boundary
+   map in [docs/architecture.md](docs/architecture.md) and
+   [docs/security.md](docs/security.md). Never modify `lib/wallet/**`,
+   transaction builders, `package.json`, `next.config.mjs`, or deploy/CI config
+   unless a maintainer explicitly scoped it.
+2. **Create a focused branch:** `git checkout -b feat/<short-name>` (or `fix/`,
+   `docs/`, `test/`) from up-to-date `upstream/main`.
+3. **Write tests alongside your change:**
+   - Pure logic in `lib/stellar/` or `lib/history/` gets unit tests in
+     `tests/*.test.ts`. Mock `lib/stellar/client.ts` so tests stay fast and
+     never touch live Horizon.
+   - UI components get jsdom tests in `tests/components/*.test.tsx` (see
+     `tests/components/helpers.tsx`).
+4. **Proposing a dependency:** Do **not** add packages silently. Comment on the
+   issue first explaining why a dependency is needed and its maintenance/audit
+   posture; wait for maintainer approval, then pin an exact version and verify
+   `npm audit` is clean (see [docs/supply-chain.md](docs/supply-chain.md)).
+5. **Commit with DCO sign-off:** Use Conventional Commits and sign off every
+   commit (`git commit -s -m "feat: ..."`).
+6. **Wave complexity & points:** Issues in Drips Stellar Wave carry
+   `complexity: trivial` (100 pts), `complexity: medium` (150 pts), or
+   `complexity: high` (200 pts). See [docs/wave.md](docs/wave.md) for the
+   apply → claim → PR → merge loop.
 
 Before you open the PR:
 
@@ -52,6 +84,11 @@ Before you open the PR:
   explain why in the description.
 - **Stellar logic** lives in `lib/stellar/` and stays UI-free and unit
   tested. Components only consume it.
+- **Module boundaries:** what may import what (UI-free `lib/`, no component
+  imports of keystore/session internals, tokens-only styling) is drawn and
+  listed in [docs/architecture.md](docs/architecture.md#module-boundaries).
+  `npm test` enforces it via `tests/module-boundaries.test.ts`; a violation
+  fails locally before review.
 - **Design tokens:** styling uses the blush tokens in
   `tailwind.config.ts` and shared `components/ui/` primitives — no
   hardcoded hex values or one-off colors.
@@ -60,7 +97,7 @@ Before you open the PR:
 
 ## Picking up an issue
 
-Look for [`good first issue`](https://github.com/Neziahtech/Nyx/labels/good%20first%20issue)
+Look for [`good first issue`](https://github.com/NoctraHQ/Nyx/labels/good%20first%20issue)
 labels, or work items from [docs/backlog.md](docs/backlog.md). Comment on the
 issue to claim it. Each backlog item lists the files it touches and
 acceptance criteria so you can scope your work before starting.
@@ -68,6 +105,11 @@ acceptance criteria so you can scope your work before starting.
 If you are contributing through a Drips **Stellar Wave**, read
 [docs/wave.md](docs/wave.md) for the apply → PR → resolve loop and the review
 windows.
+
+Translating Nyx, or proposing a new locale? Start with
+[docs/i18n.md](docs/i18n.md): the wallet terminology glossary, the
+do-not-translate list, and the native-speaker review that security and
+backup strings need before a locale ships.
 
 ## Architecture decisions
 
