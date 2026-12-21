@@ -7,6 +7,22 @@ version is [SECURITY.md](../SECURITY.md). For plain-language user answers, see t
 > Status: Nyx holds user keys (encrypted) and has **not** had a professional
 > security review. It is testnet-only until one has happened.
 
+## localStorage keys
+
+Nyx writes three keys to `localStorage`. No other module may add a key without updating this table and `lib/data/local-data.ts`.
+
+| Key                            | Module                  | Clearable via data panel     | Contents                                                                                                                              |
+| ------------------------------ | ----------------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `nyx.keystore.v1`              | `lib/wallet/storage.ts` | **No** — wallet removal only | AES-256-GCM encrypted wallet blob (version, KDF params, salt, IV, ciphertext, public key). Never contains the plaintext secret key.   |
+| `nyx.contracts.recent.v1`      | `lib/soroban/recent.ts` | Yes                          | JSON array of up to 8 recent contract simulation entries: `contractId`, `functionName`, `lastUsedAt`. Never contains argument values. |
+| `nyx:anchors:sep24:pending:v1` | `lib/anchors/sep24.ts`  | Yes                          | JSON object of in-progress SEP-24 anchor deposit/withdraw session IDs. Never contains SEP-10 tokens or funds.                         |
+
+**Rules**:
+
+- `nyx.keystore.v1` must never be removed by the data panel. Its removal path is the Log-out / wallet-removal flow in `lib/wallet/storage.ts`.
+- Stored values are sized (by UTF-16 byte count) but never read back or rendered in the data panel (`lib/data/local-data.ts`).
+- Unknown keys (from future features or third-party code sharing the same origin) appear by name and size only.
+
 ## Key handling
 
 - Nyx is **self-custody**: the keypair is generated in the user's browser
@@ -38,6 +54,24 @@ version is [SECURITY.md](../SECURITY.md). For plain-language user answers, see t
   required variable (`NEXT_PUBLIC_STELLAR_NETWORK`) is public and inlined
   at build time.
 
+## External links
+
+All links that leave Nyx must use the shared ExternalLink component.
+It accepts only absolute HTTPS URLs whose origin exactly matches the
+configured Stellar explorer or (on testnet) Friendbot origin. URLs containing
+embedded usernames or passwords are rejected even if their apparent origin
+would otherwise be allowlisted. Invalid, insecure, and non-allowlisted URLs
+render as non-clickable text.
+
+Allowed links open in a new tab with both noopener and noreferrer, and
+include a screen-reader-only notice that a new tab will open. Do not create
+explorer or Friendbot URLs by concatenating strings in UI components:
+use explorerTxUrl, explorerAccountUrl, or friendbotAccountUrl from
+lib/stellar/config.ts. The Friendbot helper uses URL query parameters so
+the account address is encoded correctly. The repository audit test scans
+all source files under app/ and components/ for raw external anchors;
+new external destinations must be routed through ExternalLink.
+
 ## Trust model
 
 | Component                  | Trust assumption                                                                                                                                            |
@@ -66,8 +100,11 @@ signed.
 **3. Stolen stored blob.** The localStorage blob is AES-GCM-encrypted with a
 PBKDF2-hardened password; offline cracking requires 600,000 SHA-256
 derivations per guess. Weak passwords remain the practical risk — the UI
-requires ≥12 characters and shows a strength meter. A leaked blob plus a
-weak password is equivalent to a leaked key.
+requires ≥12 characters (`MIN_PASSWORD_LENGTH`) and runs a local, UI-free
+strength estimator (`lib/wallet/password-strength.ts`) that penalizes common
+passwords, repetitions, sequences, keyboard walks, and public-key substrings
+with actionable feedback. No password leaves the browser or is logged or
+persisted. A leaked blob plus a weak password is equivalent to a leaked key.
 
 **4. Live-session abuse.** While unlocked, any script running in the page or
 anyone at the screen can sign. Mitigations: the short inactivity lock,
@@ -180,7 +217,10 @@ secret-shaped strings (secret keys, signed XDR, password-like fields) via
 and transaction hashes stay readable for support. No key material ever
 exists in logs by design: `lib/wallet/` never logs secrets, and screens
 scrub the plaintext key and password from component state as soon as
-encryption completes.
+encryption completes. Sensitive form fields (passwords, secret-key inputs,
+and one-time secret displays) also register with `useSensitiveField`
+(`components/useSensitiveField.ts`) so they are cleared on `visibilitychange`
+(hidden), `pagehide`, and wallet lock.
 
 ## Out of scope for this phase
 
@@ -328,6 +368,16 @@ allowlisted `testanchor.stellar.org` origin only**; any future anchor needs
 its own sign-off, and an integration that does not need the postMessage
 callback must use `noopener` instead.
 
+### SEP-12 KYC data minimisation
+
+Any future anchor flow that requires KYC follows
+[ADR 0005](adr/0005-sep12-kyc-privacy.md). In short: Nyx is not a KYC
+provider and stores no KYC field values. The proposed option is SEP-24
+hosted KYC on the anchor's own origin; government identifiers, identity
+documents, biometrics, and payout details are never-touch. No KYC value or
+SEP-12 payload enters localStorage, URLs, logs, exports, or support bundles;
+the SEP-10 JWT stays in memory only and is cleared on lock, logout, and tab
+close. The former `noopener` exception is unrelated and unchanged.
 
 ## Security status
 

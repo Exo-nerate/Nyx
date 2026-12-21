@@ -1,5 +1,9 @@
 # Manual testing checklist and regression matrix (testnet)
 
+For reproducible account states and explorer checks, see the
+[testnet QA data cookbook](qa-cookbook.md). Recipe links are included below;
+cases requiring controlled fixtures are called out in the cookbook.
+
 A walkthrough to run against Stellar testnet before each release. You need a
 browser with the Nyx dev server running (`npm run dev`) — no extensions.
 Nyx is self-custody: it creates its own keys, encrypts them with a password
@@ -124,6 +128,9 @@ Viewport/browser targets (kept to four so the matrix stays maintainable):
 
 ## 1. Create a wallet and fund it
 
+Data: [unfunded account](qa-cookbook.md#recipe-1-unfunded-account) and
+[Friendbot-funded account](qa-cookbook.md#recipe-2-friendbot-funded-account).
+
 - [ ] Open the dashboard with no wallet stored → you are redirected to
       **/create**.
 - [ ] **Create a new wallet** → the screen shows the public key and the
@@ -131,7 +138,9 @@ Viewport/browser targets (kept to four so the matrix stays maintainable):
 - [ ] The **Continue** button stays disabled until "I've saved my secret
       key" is ticked. Save the key somewhere safe for step 9.
 - [ ] Choose a password: short (<12 char) input is rejected; the strength
-      meter responds; mismatched confirmation blocks the button.
+      meter responds with a label and actionable suggestions (e.g. `"Password123!"`
+      is rated Weak, while a long passphrase is rated Strong); mismatched
+      confirmation blocks the button.
 - [ ] **Create wallet** shows "Encrypting your wallet…" for a second or
       two, then lands on the dashboard with the address in the header.
 - [ ] The dashboard shows the unfunded empty state with a
@@ -143,7 +152,9 @@ Viewport/browser targets (kept to four so the matrix stays maintainable):
       already-funded message shows, different from the rate-limited and
       unreachable messages. Locking mid-wait stops the polling.
 - [ ] Check DevTools → Application → localStorage: only `nyx.keystore.v1`
-      exists, and its JSON contains no `S…` secret key.
+      and `nyx.security-log.v1` (the non-sensitive activity record, see
+      §22) exist, and neither JSON contains an `S…` secret key, the
+      password, an address, or an amount.
 
 ## 2. Lock and unlock
 
@@ -151,12 +162,19 @@ Viewport/browser targets (kept to four so the matrix stays maintainable):
       stored account's short address.
 - [ ] Wrong password → generic "Could not unlock this wallet with that
       password." message; no detail about why.
+- [ ] Password fields on `/create` and `/unlock`: **Show/Hide** toggle
+      reveals and masks input without submitting; keyboard focus moving between
+      the password field and toggle keeps it revealed, but leaving the whole
+      component hides it. The field auto-hides after the timeout, disables
+      mobile autocapitalization/autocorrect/spellcheck, and announces Caps Lock.
 - [ ] Correct password → back on the dashboard, balances reload.
 - [ ] Reload the page (F5) → routed to /unlock again (the key is
       memory-only).
 - [ ] Leave the tab idle for 5+ minutes → auto-lock routes to /unlock.
 
 ## 3. Send XLM between two accounts
+
+Data: [funded accounts and multi-page payments](qa-cookbook.md#recipe-6-multi-page-payment-history).
 
 - [ ] Open a second browser profile (or log out and import a second key —
       see step 9) and fund it too.
@@ -184,6 +202,10 @@ Viewport/browser targets (kept to four so the matrix stays maintainable):
 
 ## 5. Add a trustline and a custom asset
 
+Data: [custom-asset trustline](qa-cookbook.md#recipe-3-custom-asset-trustline-with-a-balance),
+[trustline-blocked payment](qa-cookbook.md#recipe-4-trustline-blocked-payment),
+and [failed payment](qa-cookbook.md#recipe-5-failed-payment).
+
 - [ ] Trustlines page → add a code like `TEST` with an issuer you control
       (create a throwaway asset account with Nyx in another profile +
       Friendbot and issue to it, or use a known test asset issuer).
@@ -206,6 +228,8 @@ Viewport/browser targets (kept to four so the matrix stays maintainable):
       received row in green.
 
 ## 7. History and pagination
+
+Data: [multi-page payment history](qa-cookbook.md#recipe-6-multi-page-payment-history).
 
 - [ ] With >20 payments, **Load more** appends older rows without
       duplicates and eventually stops.
@@ -288,6 +312,21 @@ Known gap pinned by the suite: `isValidAmount` has no upper bound, so
 amounts above int64-max stroops pass validation and only fail inside the
 SDK operation builder. Proposed for maintainer review.
 
+
+## 13. Sensitive-field clearing
+
+- [ ] On **/unlock**, enter a password and switch to another tab; returning
+      shows an empty password field. Repeat with a page hide/navigation.
+- [ ] On **/create** import flow, enter a secret key and password, then hide
+      the tab; both sensitive inputs are cleared when the page is restored.
+- [ ] On the new-wallet backup step, hide the tab; the one-time secret key
+      is removed and the page returns to the wallet setup choice screen
+      (never a blank backup step). A new key must be generated to continue.
+- [ ] Initial wallet-status hydration from `checking` to `locked` does
+      not clear browser/password-manager autofill. A later real transition
+      from `unlocked` to `locked`, or wallet logout, clears sensitive state.
+- [ ] Clearing sensitive values does not submit a form or erase unrelated
+      UI state.
 ## 13. StreamPay companion (read-only stream viewer)
 
 Requires a deployment configured with `NEXT_PUBLIC_STREAMPAY_CONTRACT_ID`
@@ -464,6 +503,8 @@ the orderbook mid-price; the UI displays Horizon's amounts verbatim.
 
 ## 20. Balance breakdown (issue #52)
 
+Data: [reserve figures and trustline reserve](qa-cookbook.md#reserve-figures-used-below).
+
 Automated: `tests/reserves.test.ts` (subentry mixes, liabilities,
 exactly-at-minimum, sponsorship, base-reserve change, clamping).
 
@@ -498,3 +539,193 @@ Adding a component test: create `tests/components/<name>.test.tsx` with
 `// @vitest-environment jsdom` on line 1, mock `WalletProvider` (and any
 Horizon module) with `vi.mock` + a mutable state object, render via
 `createHarness()`, and assert on roles/labels/text.
+
+## 22. Security activity log, shared device (issue #25)
+
+Automated: `tests/security-log.test.ts` (allowlist/hostile fields,
+unknown types, rotation count+byte bounds, corruption, quota/private
+mode swallowed, clear, subscriptions) and
+`tests/components/security-activity.test.tsx` (locked gate, empty /
+corrupted / list states, clear flow). The manual pass below is the
+shared-device story those suites cannot tell: one browser profile,
+two people in sequence.
+
+- [ ] Person A creates/unlocks a wallet, locks it, unlocks again, and
+      downloads the account summary from **Status**. The **Security
+      activity** card lists those events in plain language, newest
+      first, with device-clock times, and no address, amount, password,
+      or secret anywhere in the list or in `nyx.security-log.v1`
+      (DevTools → Application → localStorage).
+- [ ] Person A locks the wallet and hands the device over. Person B,
+      without the password, cannot see the activity: the status page
+      routes to /unlock, and nothing on the locked screens shows
+      entries, counts, or when the wallet was last used. (Known limit,
+      stated in docs/security.md: B could still read the raw
+      localStorage value in DevTools — it contains only event types
+      and times.)
+- [ ] Person A unlocks, clicks **Clear security activity**, and reads
+      the confirmation: it says clearing removes this browser's copy
+      only, cannot remove screenshots/copies/backups, and new activity
+      is recorded again. Cancel keeps the entries; **Confirm clear**
+      empties the list and removes `nyx.security-log.v1`.
+- [ ] Person A uses the wallet again (lock/unlock) → new entries
+      appear; the cleared history does not come back.
+- [ ] Person A logs out (backup acknowledgement ticked) → both
+      `nyx.keystore.v1` and `nyx.security-log.v1` are gone. Person B
+      creates their own wallet on the same profile and opens Status:
+      the activity list shows only B's own setup event, none of A's
+      usage pattern.
+- [ ] Corruption check: with the wallet unlocked, edit
+      `nyx.security-log.v1` in DevTools to `{damaged`, reload Status →
+      the card says some activity could not be read (not a silent empty
+      list), and clearing removes the damaged value.
+- [ ] Clock honesty: the card states times come from this device's
+      clock and the record is a reminder, not proof — changing the
+      device clock and unlocking produces an entry at the new (wrong)
+      time rather than anything server-verified.
+- [ ] Failed-unlock counting: a wrong-password attempt appears in
+      the list after unlocking, and unlock behaviour is identical
+      either way — no lockout or delay after repeated failures.
+
+## 23. Issuer metadata via stellar.toml (issue #45)
+
+Automated: `tests/asset-metadata.test.ts` (exact code+issuer matching,
+same-code/different-issuer and duplicate-entry rejection, malformed and
+oversized TOML, http/cross-host/opaque redirects, http and cross-domain
+images, script/bidi/huge fields, TTL cache, stale-on-error, domain
+change invalidation — all with mocked fetch and clock). The manual pass
+below is the live testnet check those fixtures cannot do.
+
+- [ ] On testnet, hold/trust an asset whose issuer sets a home domain
+      publishing a `stellar.toml` with a matching `[[CURRENCIES]]` entry
+      (name/desc/image) and `[DOCUMENTATION]` org fields. Dashboard and
+      Trustlines rows first render bare (code+issuer), then gain the
+      name, description, organisation, and 32×32 logo, labelled
+      "Issuer-declared via \<domain\> — unverified". Balances and
+      trustline actions are usable before the metadata arrives.
+- [ ] An asset whose issuer has no home domain, an unreachable domain, or
+      a domain without `/.well-known/stellar.toml` (check the Network
+      tab) stays bare with no error, spinner, or layout breakage.
+- [ ] Same code, different issuer (e.g. a self-issued copycat of the
+      asset above with no home domain): the copycat row shows **no**
+      borrowed name/logo, and both rows keep their full issuers visible.
+- [ ] Network tab: the only metadata requests are
+      `GET https://<home-domain>/.well-known/stellar.toml` (no cookies,
+      no `Referer`) and the logo from the same registrable domain;
+      reloading within the hour re-reads the issuer account but does not
+      refetch the TOML.
+- [ ] Stale label: after metadata has loaded, block the home domain in
+      DevTools (Network → request blocking), wait out or force cache
+      expiry (reload after 1 hour, or temporarily lower
+      `ASSET_METADATA_TTL_MS` in a dev build), and reload — the row shows
+      the cached metadata labelled "cached copy, refresh failed
+      (stale)", not fresh-looking metadata and not an error.
+
+## 24. Account lifecycle states (issue #35)
+
+- [ ] Create a fresh wallet, unlock unfunded — dashboard shows
+      "Account not funded yet", minimum starting balance (estimated
+      label where applicable), address, Friendbot button; Receive shows
+      the same warning above the QR and links to the dashboard faucet.
+- [ ] Fund via Friendbot — balance appears after refresh/polling; if
+      Horizon lags, Refresh recovers without re-funding.
+- [ ] Send XLM down to exactly the minimum balance — dashboard shows
+      "exactly at the minimum balance", 0 available, no error.
+- [ ] Try adding a trustline with less than one base reserve
+      available — Trustlines explains the reserve shortfall and
+      blocks/warns; top up and retry succeeds.
+- [ ] Hold a non-zero issued balance — its trustline explains why it
+      cannot be removed yet; clear to zero, removal succeeds and the
+      reserve drops.
+- [ ] Send to a never-funded G-address — the error explains the
+      destination must first be created with the starting minimum, with
+      no raw Horizon code standing alone.
+- [ ] Merge/close the account from another client while the dashboard
+      is open, then Refresh — dashboard/history show "Account no
+      longer found" with lag/wrong-network ambiguity, prior history
+      labelled stale, and funding again is warned as creating a fresh
+      account.
+
+## 25. Display preferences (issue #147)
+
+- [ ] Dashboard and Status show the Display card. Pick Large text and
+      Compact density, reload: both choices stick on dashboard, send,
+      receive, trustlines, unlock, and history, with no flash of the
+      default size on reload.
+- [ ] Large text + Comfortable at 320px wide: no horizontal scroll,
+      addresses wrap with copy still reachable, primary actions reachable.
+      Repeat with browser zoom at 200% and a long asset code.
+- [ ] Compact density: buttons, inputs, and radio rows stay at least
+      44px tall; Tab through dashboard and send at the largest setting
+      and confirm the focus ring is always visible.
+- [ ] Corrupt `nyx.display-preferences.v1` in localStorage (bad JSON,
+      then a wrong version): reload falls back to default text and
+      comfortable density. Clearing site data resets the same way and
+      never changes lock/session state.
+- [ ] Lock the wallet with Large text set: unlock screen uses the large
+      text and shows no wallet content beyond the stored account hint.
+
+## 26. Dashboard accessibility audit (WCAG 2.2 AA, issue #75 / backlog #14)
+
+Scope: dashboard screen (`app/page.tsx`, `app/layout.tsx`, `app/globals.css`,
+`Header`, `BalanceList`, `HistoryList`, `HistoryDetail`, `NetworkBanner`,
+`WalletGate`, `Button`, `Badge`). Routes outside the dashboard remain a
+separate follow-up audit.
+
+### Audit method
+
+- Static semantic, ARIA, heading, landmark, and keyboard-interaction review
+  across all dashboard components.
+- Relative luminance contrast calculations (WCAG 2.2 §1.4.3, normal text ≥
+  4.5:1) against the blush palette in `tailwind.config.ts`.
+- Reflow/target-size inspection at 320px/360px and 200% zoom, plus
+  reduced-motion and forced-colors media query verification.
+- Note on automated tooling: no automated checker (`axe-core` / `vitest-axe`)
+  was added because adding a new dependency requires maintainer approval first.
+
+### Measured contrast ratios (before → after)
+
+| Token / pairing                                                                               | Before               | After     | AA (4.5:1) |
+| --------------------------------------------------------------------------------------------- | -------------------- | --------- | ---------- |
+| Primary button (`white` on `blush-500` → `blush-600` `#C24B5B`)                               | 3.55:1 (fail)        | 4.60:1    | Pass       |
+| Secondary button & blush badge (`blush-600` → `blush-700` `#A63B49` on `blush-100` `#FBE9EC`) | 3.91:1 (fail)        | 5.24:1    | Pass       |
+| Inline links/actions on white (`blush-500` → `blush-700` `#A63B49` on `#FFFFFF`)              | 3.55:1 (fail)        | 6.15:1    | Pass       |
+| Received amount & success badge (`#3E8E63` → `#2E744F` on `#FFFFFF`)                          | 4.10:1 (fail)        | 5.56:1    | Pass       |
+| `dim` (`#7A6568`) on `#FFFFFF` / `blush-50` / `blush-100`                                     | 5.65 / 5.45 / 4.84:1 | unchanged | Pass       |
+| `ink` (`#2B1F21`) on `#FFFFFF` / `blush-50` / `blush-100`                                     | >13:1                | unchanged | Pass       |
+| `danger` (`#B3261E`) on `#FFFFFF`                                                             | 6.25:1               | unchanged | Pass       |
+
+### Remediations landed
+
+- Added a keyboard-accessible **Skip to main content** link (`app/layout.tsx`)
+  targeting `#main-content`.
+- Added a screen-reader `<h1>Wallet dashboard</h1>` in `app/page.tsx` so the
+  dashboard heading hierarchy is `h1 → h2 → h3`.
+- Added distinct `aria-label`s to desktop (`Primary navigation`) and mobile
+  (`Mobile navigation`) `<nav>` landmarks and `aria-current="page"` on active
+  tabs in `Header.tsx`; named `NetworkBanner` as `role="region"`.
+- Added non-color text badges (`Received`, `Sent`, `Failed`, `Self`,
+  `Indirect`) to every history row so meaning never relies on colour alone.
+- Added `role="status" aria-live="polite"` announcements for dashboard refresh,
+  copy actions, and pagination; `role="alert"` for error banners.
+- Added `@media (prefers-reduced-motion: reduce)` and
+  `@media (forced-colors: active)` rules in `app/globals.css`.
+
+### Known issues / follow-ups
+
+- Full-app accessibility audit beyond the dashboard (`/send`, `/receive`,
+  `/trustlines`, `/swap`, `/contracts`, `/anchors`) is tracked separately.
+- Automated `axe-core` / Playwright accessibility regression checks should be
+  proposed in an issue for maintainer dependency approval.
+
+### Manual verification checklist
+
+- [ ] Press Tab from the top of the page → **Skip to main content** becomes
+      visible and moves focus to `<main>` when activated.
+- [ ] Tab through Header, NetworkBanner, BalanceList, Refresh, HistoryList
+      (Details, Copy receipt, Load more / Retry) → logical order, always-visible
+      focus ring, no keyboard traps.
+- [ ] Screen reader (VoiceOver / NVDA) announces balances, direction badges,
+      copy/refresh outcomes, and error alerts.
+- [ ] Resize to 320px / 200% zoom → no horizontal overflow, controls remain
+      reachable and ≥44px tall.

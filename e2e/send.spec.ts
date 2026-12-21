@@ -30,7 +30,7 @@ test("send validation errors block review", async ({ page, baseURL }) => {
 
   // Bad destination + 8-decimal amount + 29-byte memo: all reported at once.
   await page.getByLabel("Destination address").fill("g-not-an-address");
-  await page.getByLabel("Amount").fill("1.12345678");
+  await page.getByLabel("Amount", { exact: true }).fill("1.12345678");
   await page.getByLabel("Memo (optional)").fill("x".repeat(29));
   await page.getByRole("button", { name: "Review payment" }).click();
 
@@ -50,14 +50,14 @@ test("send validation errors block review", async ({ page, baseURL }) => {
   // Zero amount is not a payment.
   await page.getByLabel("Destination address").fill(COUNTERPARTY);
   await page.getByLabel("Memo (optional)").fill("");
-  await page.getByLabel("Amount").fill("0");
+  await page.getByLabel("Amount", { exact: true }).fill("0");
   await page.getByRole("button", { name: "Review payment" }).click();
   await expect(
     page.getByText("Enter a positive amount with at most 7 decimal places.")
   ).toBeVisible();
 
   // Above spendable (but below total) names the spendable amount.
-  await page.getByLabel("Amount").fill("9999");
+  await page.getByLabel("Amount", { exact: true }).fill("9999");
   await page.getByRole("button", { name: "Review payment" }).click();
   await expect(
     page.getByText("Amount exceeds your spendable balance (9998.5 after reserves).")
@@ -78,7 +78,7 @@ test("review shows fee, back keeps the form, confirm submits (mocked)", async ({
   await openSend(page);
 
   await page.getByLabel("Destination address").fill(COUNTERPARTY);
-  await page.getByLabel("Amount").fill("25");
+  await page.getByLabel("Amount", { exact: true }).fill("25");
   await page.getByLabel("Memo (optional)").fill("hello nyx");
   await page.getByRole("button", { name: "Review payment" }).click();
 
@@ -94,7 +94,7 @@ test("review shows fee, back keeps the form, confirm submits (mocked)", async ({
   // Nothing is signed until confirm; Back returns with the form intact.
   await page.getByRole("button", { name: "Back" }).click();
   await expect(page.getByLabel("Destination address")).toHaveValue(COUNTERPARTY);
-  await expect(page.getByLabel("Amount")).toHaveValue("25");
+  await expect(page.getByLabel("Amount", { exact: true })).toHaveValue("25");
   await expect(page.getByLabel("Memo (optional)")).toHaveValue("hello nyx");
 
   await page.getByRole("button", { name: "Review payment" }).click();
@@ -123,13 +123,13 @@ test("Horizon op_no_trust_line is explained, not shown raw", async ({
   await page.getByLabel("Destination address").fill(COUNTERPARTY);
   await page.getByLabel("Asset").selectOption(`TEST:${TEST_ISSUER}`);
   await expect(page.getByText(/Available to send: 25\.5/)).toBeVisible();
-  await page.getByLabel("Amount").fill("1");
+  await page.getByLabel("Amount", { exact: true }).fill("1");
   await page.getByRole("button", { name: "Review payment" }).click();
   await page.getByRole("button", { name: "Confirm and send on testnet" }).click();
 
   await expect(
     page.getByText(
-      "The recipient does not have a trustline for this asset. Ask them to add a trustline for it first, then send again."
+      "The recipient does not have a trustline for this asset, so the network cannot deliver it. Ask them to add a trustline for this exact asset code and issuer first, then send again."
     )
   ).toBeVisible();
   // Still on review so the user can correct and retry; exactly one submit.
