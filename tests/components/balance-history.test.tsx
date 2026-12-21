@@ -133,9 +133,11 @@ describe("BalanceList", () => {
       error: "network down",
     };
     await h.render(<BalanceList />);
-    expect(h.byRole("alert").some((e) => e.textContent?.includes("network down"))).toBe(
-      true
-    );
+    expect(
+      h
+        .byRole("status")
+        .some((e) => e.textContent?.includes("Could not refresh balances"))
+    ).toBe(true);
     expect(h.text()).not.toContain("No assets yet.");
   });
 });

@@ -26,6 +26,14 @@ vi.mock("../../lib/stellar/payments", () => ({
   SequenceConflictError: class SequenceConflictError extends Error {},
 }));
 
+vi.mock("../../lib/stellar/draft", async () => {
+  const actual = await vi.importActual("../../lib/stellar/draft");
+  return {
+    ...actual,
+    checkDestinationAccount: vi.fn(async () => ({ status: "exists" })),
+  };
+});
+
 function baseWallet() {
   return {
     publicKey: "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF",
@@ -122,7 +130,7 @@ describe("SendForm", () => {
     await click(h.button("Review payment"));
     await flush();
     expect(h.text()).toContain("Review payment");
-    expect(h.text()).toContain(VALID_DESTINATION);
+    expect(h.text().replace(/\s+/g, "")).toContain(VALID_DESTINATION);
     expect(signAndSubmit).not.toHaveBeenCalled();
 
     const confirm = h.button("Confirm and send on testnet");

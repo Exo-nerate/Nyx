@@ -138,7 +138,7 @@ describe("accessible forms (#142)", () => {
       form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     });
 
-    const summary = container.querySelector('[role="alert"]') as HTMLDivElement;
+    const summary = container.querySelector('div[role="alert"]') as HTMLDivElement;
     expect(summary).not.toBeNull();
     expect(document.activeElement).toBe(summary);
 
@@ -192,7 +192,7 @@ describe("accessible forms (#142)", () => {
       form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     });
 
-    const summary = container.querySelector('[role="alert"]') as HTMLDivElement;
+    const summary = container.querySelector('div[role="alert"]') as HTMLDivElement;
     expect(summary).not.toBeNull();
     expect(document.activeElement).toBe(summary);
     expect(passwordInput.getAttribute("aria-invalid")).toBe("true");
@@ -232,7 +232,7 @@ describe("accessible forms (#142)", () => {
       form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     });
 
-    const summary = container.querySelector('[role="alert"]') as HTMLDivElement;
+    const summary = container.querySelector('div[role="alert"]') as HTMLDivElement;
     expect(summary).not.toBeNull();
     expect(document.activeElement).toBe(summary);
     expect(dest.getAttribute("aria-invalid")).toBe("true");
@@ -274,7 +274,7 @@ describe("accessible forms (#142)", () => {
       form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     });
 
-    const summary = form.querySelector('[role="alert"]') as HTMLDivElement;
+    const summary = form.querySelector('div[role="alert"]') as HTMLDivElement;
     expect(summary).not.toBeNull();
     expect(document.activeElement).toBe(summary);
     expect(code.getAttribute("aria-invalid")).toBe("true");

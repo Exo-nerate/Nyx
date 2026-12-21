@@ -377,6 +377,47 @@ const ALLOWLIST: AllowEntry[] = [
   },
   {
     rule: "wallet-internals",
+    file: "components/WalletProvider.tsx",
+    module: "lib/wallet/storage",
+    symbols: ["clearWalletLockedAt", "loadWalletLockedAt", "recordWalletLockedAt"],
+    kind: "seam",
+    reason:
+      "WalletProvider mirrors lock timestamps for auto-lock; storage access is limited to non-secret lock metadata.",
+  },
+  {
+    rule: "stellar-no-wallet",
+    file: "lib/stellar/draft.ts",
+    module: "lib/wallet/storage",
+    symbols: ["getNonSecretStorage"],
+    kind: "seam",
+    reason: "Draft persistence uses non-secret storage for unsigned draft data only.",
+  },
+  {
+    rule: "wallet-internals",
+    file: "lib/stellar/draft.ts",
+    module: "lib/wallet/storage",
+    symbols: ["getNonSecretStorage"],
+    kind: "seam",
+    reason: "Draft persistence uses non-secret storage for unsigned draft data only.",
+  },
+  {
+    rule: "stellar-no-wallet",
+    file: "lib/stellar/tx-tracker.ts",
+    module: "lib/wallet/storage",
+    symbols: ["getNonSecretStorage"],
+    kind: "seam",
+    reason: "Transaction tracker persists public tx metadata in non-secret storage.",
+  },
+  {
+    rule: "wallet-internals",
+    file: "lib/stellar/tx-tracker.ts",
+    module: "lib/wallet/storage",
+    symbols: ["getNonSecretStorage"],
+    kind: "seam",
+    reason: "Transaction tracker persists public tx metadata in non-secret storage.",
+  },
+  {
+    rule: "wallet-internals",
     file: "lib/anchors/auth.ts",
     module: "lib/wallet/session",
     symbols: ["signTransactionXdr"],
@@ -417,6 +458,15 @@ const ALLOWLIST: AllowEntry[] = [
     kind: "test",
     reason:
       "Asserts session.ts rejects malformed keys with keystore's InvalidSecretKeyError.",
+  },
+  {
+    rule: "wallet-internals",
+    file: "tests/accessible-forms.test.tsx",
+    module: "lib/wallet/keystore",
+    symbols: "*",
+    kind: "test",
+    reason:
+      "Accessible forms test checks password error wiring using keystore's error class.",
   },
   {
     rule: "wallet-internals",
@@ -474,7 +524,14 @@ const ALLOWLIST: AllowEntry[] = [
     rule: "components-via-provider",
     file: "components/SecurityActivity.tsx",
     module: "lib/wallet/security-log",
-    symbols: ["clearSecurityLog", "loadSecurityLog", "subscribeSecurityLog", "SECURITY_LOG_STORAGE_KEY", "SecurityLogEntry", "SecurityLogSnapshot"],
+    symbols: [
+      "clearSecurityLog",
+      "loadSecurityLog",
+      "subscribeSecurityLog",
+      "SECURITY_LOG_STORAGE_KEY",
+      "SecurityLogEntry",
+      "SecurityLogSnapshot",
+    ],
     kind: "seam",
     reason:
       "SecurityActivity is the dedicated viewer for the local security log; it reads/clears log entries only and never touches secret material.",

@@ -12,12 +12,24 @@ type Palette = {
 
 const colors = tailwindConfig.theme?.extend?.colors as unknown as Palette;
 
+function unwrap(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (
+    value &&
+    typeof value === "object" &&
+    "DEFAULT" in (value as Record<string, unknown>)
+  ) {
+    return (value as { DEFAULT: string }).DEFAULT;
+  }
+  return String(value);
+}
+
 export const THEME_PALETTE: Palette = {
-  ink: colors.ink,
-  dim: colors.dim,
-  success: colors.success,
-  danger: colors.danger,
-  white: colors.white,
+  ink: unwrap(colors.ink),
+  dim: unwrap(colors.dim),
+  success: unwrap(colors.success),
+  danger: unwrap(colors.danger),
+  white: unwrap(colors.white),
   blush: colors.blush,
 };
 
@@ -66,7 +78,7 @@ const uiPairs = [
 
 function colorValue(palette: Palette, token: string): string {
   if (token.startsWith("blush-")) return palette.blush[token.slice(6)];
-  return palette[token as keyof Omit<Palette, "blush">];
+  return unwrap(palette[token as keyof Omit<Palette, "blush">]);
 }
 
 export function relativeLuminance(color: string): number {

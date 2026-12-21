@@ -36,6 +36,14 @@ vi.mock("../lib/stellar/payments", () => ({
   SequenceConflictError: class SequenceConflictError extends Error {},
 }));
 
+vi.mock("../lib/stellar/draft", async () => {
+  const actual = await vi.importActual("../lib/stellar/draft");
+  return {
+    ...actual,
+    checkDestinationAccount: vi.fn(async () => ({ status: "exists" })),
+  };
+});
+
 function baseWallet() {
   return {
     publicKey: "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF",

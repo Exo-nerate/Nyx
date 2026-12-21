@@ -139,8 +139,16 @@ export function HistoryList({
   /** Optional counter incremented by the dashboard when a refresh is requested. */
   refreshSignal?: number;
 } = {}) {
-  const { publicKey, status, friendlyError, notFunded, balances, reserve, refresh, liveEvents } =
-    useWallet();
+  const {
+    publicKey,
+    status,
+    friendlyError,
+    notFunded,
+    balances,
+    reserve,
+    refresh,
+    liveEvents = [],
+  } = useWallet();
   const { snapshot, checkNow } = useConnectivity();
   const connectivityBlocked =
     snapshot.state === "offline" ||
@@ -273,7 +281,6 @@ export function HistoryList({
 
   const editingNote = editing ? notes[editing.hash] : undefined;
 
-
   const activeAccountRef = useRef<string | null>(publicKey);
   const initialRequestId = useRef(0);
   const loadMoreRequestId = useRef(0);
@@ -384,7 +391,13 @@ export function HistoryList({
         added = reconciled.addedCount;
         return reconciled.entries;
       });
-      if (retireReconciledTransactions(page.entries.map((e) => e.hash), { network: stellarConfig.name, account: publicKey }).length > 0) refreshTracked();
+      if (
+        retireReconciledTransactions(
+          page.entries.map((e) => e.hash),
+          { network: stellarConfig.name, account: publicKey }
+        ).length > 0
+      )
+        refreshTracked();
       setAnnouncement(
         added > 0
           ? `Activity refreshed. ${added} new ${added === 1 ? "entry" : "entries"} added.`
@@ -521,22 +534,52 @@ export function HistoryList({
         )}
       </div>
       {(initialError || connectivityBlocked) && (
-        <div role="status" aria-live="polite" className="mb-3 rounded-xl border border-danger/30 bg-danger/5 px-3 py-2 text-sm text-danger dark:text-danger-dark">
-          <p>{initialError ? `Could not load activity. ${initialError}` : "You are offline or Stellar is unreachable. Activity may be out of date."}</p>
-          <div className="mt-2"><Button variant="secondary" onClick={() => { if (snapshot.state !== "online") checkNow(); void refreshHead(); }} disabled={refreshing}>{refreshing ? "Retrying…" : "Retry"}</Button></div>
+        <div
+          role="status"
+          aria-live="polite"
+          className="mb-3 rounded-xl border border-danger/30 bg-danger/5 px-3 py-2 text-sm text-danger dark:text-danger-dark"
+        >
+          <p>
+            {initialError
+              ? `Could not load activity. ${initialError}`
+              : "You are offline or Stellar is unreachable. Activity may be out of date."}
+          </p>
+          <div className="mt-2">
+            <Button
+              variant="secondary"
+              onClick={() => {
+                if (snapshot.state !== "online") checkNow();
+                void refreshHead();
+              }}
+              disabled={refreshing}
+            >
+              {refreshing ? "Retrying…" : "Retry"}
+            </Button>
+          </div>
         </div>
       )}
       {!initialError && !connectivityBlocked && snapshot.state === "degraded" && (
-        <p role="status" aria-live="polite" className="mb-3 text-sm text-dim dark:text-dim-dark">Your connection to Stellar is slow. Activity may take longer to load.</p>
+        <p
+          role="status"
+          aria-live="polite"
+          className="mb-3 text-sm text-dim dark:text-dim-dark"
+        >
+          Your connection to Stellar is slow. Activity may take longer to load.
+        </p>
       )}
       <p className="mb-3 text-xs text-dim dark:text-dim-dark">
-        Private notes and tags are stored as plain text in this browser only. Anyone
-        with access to this browser profile can read them. They stay after you lock or
-        log out, and are never sent to the network.
+        Private notes and tags are stored as plain text in this browser only. Anyone with
+        access to this browser profile can read them. They stay after you lock or log out,
+        and are never sent to the network.
       </p>
       {store && (
         <div className="mb-3">
-          <Button variant="ghost" type="button" onClick={() => setConfirmClear(true)} disabled={!hasAnyNotes}>
+          <Button
+            variant="ghost"
+            type="button"
+            onClick={() => setConfirmClear(true)}
+            disabled={!hasAnyNotes}
+          >
             Clear all notes
           </Button>
         </div>
@@ -552,7 +595,13 @@ export function HistoryList({
           Browser storage is unavailable, so private notes cannot be kept on this device.
         </p>
       )}
-      <p role="status" aria-live="polite" className={statusMessage ? "mb-3 text-sm text-success dark:text-success-dark" : "sr-only"}>
+      <p
+        role="status"
+        aria-live="polite"
+        className={
+          statusMessage ? "mb-3 text-sm text-success dark:text-success-dark" : "sr-only"
+        }
+      >
         {statusMessage}
       </p>
       <p className="mb-3 text-xs text-dim dark:text-dim-dark">
@@ -568,7 +617,9 @@ export function HistoryList({
           className="mb-3 rounded-xl border border-blush-200 bg-blush-50 dark:border-blush-800 dark:bg-blush-900 px-3 py-2"
           role={lifecycle.state === "merged-closed" ? "alert" : "status"}
         >
-          <p className="text-sm font-medium text-ink dark:text-ink-dark">{lifecycle.headline}</p>
+          <p className="text-sm font-medium text-ink dark:text-ink-dark">
+            {lifecycle.headline}
+          </p>
           <p className="mt-1 text-sm text-dim dark:text-dim-dark">
             {entries.length > 0
               ? "The activity below is the last history loaded from Horizon before the account disappeared; it may no longer be current. Nyx will not invent newer rows."
@@ -612,7 +663,10 @@ export function HistoryList({
       {entries.length > 0 && (
         <HistorySummaryView summary={summary} hasMore={nextCursor !== null} />
       )}
-      {shownEntries.length === 0 && !loadingInitial && !initialError && !notFunded ? (        <p className="text-sm text-dim dark:text-dim-dark">No transactions yet on this account.</p>
+      {shownEntries.length === 0 && !loadingInitial && !initialError && !notFunded ? (
+        <p className="text-sm text-dim dark:text-dim-dark">
+          No transactions yet on this account.
+        </p>
       ) : shownEntries.length === 0 ? null : (
         <div className="flex flex-col gap-5">
           {groups.map((group) => (
@@ -675,12 +729,16 @@ export function HistoryList({
                           {notes[entry.hash] && (
                             <div className="mt-1.5 flex flex-col gap-1">
                               {notes[entry.hash].note && (
-                                <p className="whitespace-pre-wrap break-words text-xs text-ink dark:text-ink-dark">{notes[entry.hash].note}</p>
+                                <p className="whitespace-pre-wrap break-words text-xs text-ink dark:text-ink-dark">
+                                  {notes[entry.hash].note}
+                                </p>
                               )}
                               {notes[entry.hash].tags.length > 0 && (
                                 <div className="flex flex-wrap gap-1">
                                   {notes[entry.hash].tags.map((tag) => (
-                                    <Badge key={tag} tone="blush">#{tag}</Badge>
+                                    <Badge key={tag} tone="blush">
+                                      #{tag}
+                                    </Badge>
                                   ))}
                                 </div>
                               )}
@@ -736,7 +794,11 @@ export function HistoryList({
                               <button
                                 type="button"
                                 onClick={() => openEditor(entry)}
-                                aria-label={notes[entry.hash] ? `Edit private note for transaction ${entry.hash.slice(0, 8)}…` : `Add private note for transaction ${entry.hash.slice(0, 8)}…`}
+                                aria-label={
+                                  notes[entry.hash]
+                                    ? `Edit private note for transaction ${entry.hash.slice(0, 8)}…`
+                                    : `Add private note for transaction ${entry.hash.slice(0, 8)}…`
+                                }
                                 className="inline-flex min-h-[2rem] items-center rounded-lg px-1.5 text-xs font-medium text-blush-700 underline underline-offset-2 hover:bg-blush-100"
                               >
                                 {notes[entry.hash] ? "Edit note" : "Add note"}
@@ -998,7 +1060,10 @@ function HistorySummaryView({
               <tbody className="divide-y divide-blush-200 dark:divide-blush-800">
                 {month.assets.map((asset) => (
                   <tr key={asset.key}>
-                    <th scope="row" className="py-1 font-medium text-ink dark:text-ink-dark">
+                    <th
+                      scope="row"
+                      className="py-1 font-medium text-ink dark:text-ink-dark"
+                    >
                       <span title={asset.assetIssuer}>{formatAssetLabel(asset)}</span>
                     </th>
                     <td className="py-1 text-right text-success dark:text-success-dark">
@@ -1011,7 +1076,9 @@ function HistorySummaryView({
                       {asset.netStroops > 0n ? "+" : ""}
                       {formatStroops(asset.netStroops)}
                     </td>
-                    <td className="py-1 text-right text-dim dark:text-dim-dark">{asset.entryCount}</td>
+                    <td className="py-1 text-right text-dim dark:text-dim-dark">
+                      {asset.entryCount}
+                    </td>
                   </tr>
                 ))}
               </tbody>
