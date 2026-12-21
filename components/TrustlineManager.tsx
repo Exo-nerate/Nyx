@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 
+import { AssetDetail } from "./AssetDetail";
 import { Card, CardTitle } from "./ui/Card";
 import { Button } from "./ui/Button";
 import { Input } from "./ui/Input";
@@ -21,6 +22,7 @@ import {
   trustlineLimitReviewCopy,
 } from "../lib/stellar/trustline-limit";
 import { friendlyErrorMessage } from "../lib/errors";
+import type { Balance } from "../lib/stellar/account";
 import { stellarConfig } from "../lib/stellar/config";
 import { deriveAccountLifecycle, describeLifecycleError } from "../lib/stellar/lifecycle";
 import { ESTIMATED_BASE_RESERVE_STROOPS } from "../lib/stellar/reserves";
@@ -158,6 +160,7 @@ export function TrustlineManager() {
   const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
   // Merged-while-viewing detection for this view (see lifecycle.ts).
   const [wasFunded, setWasFunded] = useState(false);
+  const [selectedAsset, setSelectedAsset] = useState<Balance | null>(null);
 
   useEffect(() => {
     if (!notFunded && (account !== null || reserve !== null)) {
@@ -388,6 +391,14 @@ export function TrustlineManager() {
                   </div>
                   <div className="flex items-center gap-3">
                     <span className="text-sm text-ink">{b.total}</span>
+                    <Button
+                      variant="ghost"
+                      className="min-h-[var(--nyx-control-min-height)]"
+                      onClick={() => setSelectedAsset(b)}
+                      aria-label={`View ${b.assetCode} asset details`}
+                    >
+                      Details
+                    </Button>
                     {zero ? (
                       confirmRemove === b.assetIssuer ? (
                         <div className="flex items-center gap-2">
@@ -418,7 +429,7 @@ export function TrustlineManager() {
                       <span title={blocked?.reason}>
                         <Badge tone="neutral">
                           {Number(b.total) > 0
-                            ? `balance ${b.total} — clear to remove`
+                            ? `balance ${b.total} — clear it to remove`
                             : "open offers — cancel to remove"}
                         </Badge>
                       </span>
@@ -455,6 +466,16 @@ export function TrustlineManager() {
         // most needs to re-check.
         trustedIssuers={issued.map((b) => b.assetIssuer).filter(Boolean) as string[]}
       />
+
+      {selectedAsset && selectedAsset.assetIssuer && (
+        <AssetDetail
+          assetCode={selectedAsset.assetCode}
+          assetIssuer={selectedAsset.assetIssuer}
+          balance={selectedAsset.total}
+          limit={selectedAsset.limit}
+          onClose={() => setSelectedAsset(null)}
+        />
+      )}
 
       <Card>
         <CardTitle>Add a trustline</CardTitle>
