@@ -18,7 +18,7 @@ maintainer, or network observer can learn from it. It then evaluates
 minimisation options honestly (each with benefit, cost, and what it does not
 protect against) and proposes a prioritised backlog for maintainers.
 
-## Request inventory (as of `main` at `16e8e8d`)
+## Request inventory (as of `main` at `bd38eda`)
 
 All application network access goes through `lib/stellar/` or the modules
 listed below. There are no third-party scripts, fonts, analytics, or images
@@ -34,7 +34,7 @@ app icon is served from the app origin.
 | `WalletProvider` → payment watcher (unlocked, visible)                | `GET {horizonUrl}/accounts/{G…}/operations?order=desc&limit=1`, then `?order=asc&limit=20&cursor=…` about every 5s; `GET /accounts/{G…}` reconcile about every 30s | **Account public key**, cursor, IP, timing                                                    | Horizon operator, network                |
 | Dashboard claimable-balances panel                                    | `GET {horizonUrl}/claimable_balances?claimant={G…}&limit=…`                                                                                                        | **Account public key** as claimant, IP, timing                                                | Horizon operator, network                |
 | `HistoryList` → `payments.ts` on dashboard open and **Load more**     | `GET {horizonUrl}/accounts/{G…}/payments?limit=20&order=desc[&cursor=…]`                                                                                           | **Account public key**, cursor, IP, timing                                                    | Horizon operator, network                |
-| History memo enrichment (`payments.ts`) for each unique tx on a page  | `GET {horizonUrl}/transactions/{hash}` (parallel, up to one per row)                                                                                               | **Transaction hashes** linked to the account, IP, timing                                      | Horizon operator, network                |
+| History memo enrichment (`payments.ts`) for each unique tx on a page  | `GET {horizonUrl}/transactions/{hash}` (parallel, one per unique hash)                            | **Transaction hashes** linked to the account, IP, timing                                      | Horizon operator, network                |
 | `SendForm` → `payments.fetchBaseFee()` on review and again on confirm | `GET {horizonUrl}/fee_stats`                                                                                                                                       | IP, timing (no account id in the request, but correlated by IP/time)                          | Horizon operator, network                |
 | Send confirm / trustline add / remove / log out (none)                | `POST {horizonUrl}/transactions` with signed XDR                                                                                                                   | **Transaction** (source, destination, asset, amount, memo, signature), IP, timing             | Horizon operator, network, public ledger |
 | `BalanceList` Friendbot button (explicit click)                       | `GET {friendbotUrl}?addr={G…}`                                                                                                                                     | **Account public key**, IP                                                                    | SDF Friendbot, network                   |
@@ -248,8 +248,7 @@ anonymity or unlinkability.
 >   address and IP).
 > - Stellar's Soroban RPC to check network health from the header, and a test
 >   anchor when you use the anchor flow.
-> - Soroban RPC for contract, stream, or swap features, only when you use
->   them.
+> - Soroban RPC for contract or stream features, only when you use them.
 > - A domain you type for a federation name (`name*domain`), to ask that
 >   domain where the name points.
 >
@@ -277,7 +276,7 @@ maintainer review.
 | P0       | Fetch `cache: "no-store"` for account/history/fee/asset responses (and verify no sensitive cache headers)     | S (2–4 h)    | `lib/stellar/client.ts`, `payments.ts`, `asset-search.ts`; read-path maintainer review           |
 | P0       | Add regression tests that locked state makes no Horizon account/history requests and lock clears state        | S (2–4 h)    | `tests/`, component/service tests; guards future features                                        |
 | P0       | Add memo enrichment lazily / reduce tx-hash fan-out on history page                                           | M (1 day)    | `lib/stellar/payments.ts`, `components/HistoryList.tsx`; keep plain-language errors              |
-| P0       | Stop the Soroban RPC heartbeat from locked and non-Soroban routes, or make it user-triggered/slower           | S (2–4 h)    | `components/RpcHealthBadge.tsx`, `lib/stellar/health.ts`; header/UI change                       |
+| P0       | Stop the Soroban RPC heartbeat from locked and non-Soroban routes, or make it user-triggered/slower           | S (2–4 h)    | `components/RpcHealthBadge.tsx`, `lib/stellar/health.ts`; implemented in PR #12 (pending merge) |
 | P1       | Add Tor/VPN and shared-device guidance to user docs / status page                                             | S (1–2 h)    | `docs/privacy.md`, `app/status/page.tsx`; no code changes                                        |
 | P1       | Request coalescing + short-TTL in-memory cache with invalidate-on-submit/lock                                 | M (1–2 d)    | read path `account.ts`/`payments.ts`; requires careful `tx_bad_seq` handling tests               |
 | P1       | Clear local state/cache on lock (contacts/recent data choice documented; browser cache guidance)              | M (1 day)    | `components/WalletProvider.tsx`, local stores; session internals maintainer-only                 |
