@@ -18,29 +18,33 @@ maintainer, or network observer can learn from it. It then evaluates
 minimisation options honestly (each with benefit, cost, and what it does not
 protect against) and proposes a prioritised backlog for maintainers.
 
-## Request inventory (as of `main` at `069075c`)
+## Request inventory (as of `main` at `bd38eda`)
 
 All application network access goes through `lib/stellar/` or the modules
 listed below. There are no third-party scripts, fonts, analytics, or images
 loaded at runtime: fonts are self-hosted at build time by `next/font`, and the
 app icon is served from the app origin.
 
-| Caller / trigger                                                      | Request                                                                                                 | Identifiers sent                                                                              | Observer                                 |
-| --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- | ---------------------------------------- |
-| App load, any route                                                   | `GET /`, `/_next/static/*`, `/icon.svg`, self-hosted fonts                                              | IP, user-agent, requested path, TLS SNI (no app cookies)                                      | Hosting provider (Netlify), network      |
-| `WalletProvider` → `account.ts` on unlock, refresh, send, trustline   | `GET {horizonUrl}/accounts/{G…}`                                                                        | **Account public key** in URL path, IP, user-agent, timing; retried up to 3× on 429/5xx/reset | Horizon operator (SDF), network          |
-| `HistoryList` → `payments.ts` on dashboard open and **Load more**     | `GET {horizonUrl}/accounts/{G…}/payments?limit=20&order=desc[&cursor=…]`                                | **Account public key**, cursor, IP, timing                                                    | Horizon operator, network                |
-| History memo enrichment (`payments.ts`) for each unique tx on a page  | `GET {horizonUrl}/transactions/{hash}` (parallel, up to one per row)                                    | **Transaction hashes** linked to the account, IP, timing                                      | Horizon operator, network                |
-| `SendForm` → `payments.fetchBaseFee()` on review and again on confirm | `GET {horizonUrl}/fee_stats`                                                                            | IP, timing (no account id in the request, but correlated by IP/time)                          | Horizon operator, network                |
-| Send confirm / trustline add / remove / log out (none)                | `POST {horizonUrl}/transactions` with signed XDR                                                        | **Transaction** (source, destination, asset, amount, memo, signature), IP, timing             | Horizon operator, network, public ledger |
-| `BalanceList` Friendbot button (explicit click)                       | `GET {friendbotUrl}?addr={G…}`                                                                          | **Account public key**, IP                                                                    | SDF Friendbot, network                   |
-| `AssetSearch` on typing in trustlines (debounced)                     | `GET {horizonUrl}/assets?asset_code=…[&asset_issuer=…]&limit=200` (pagination on same origin)           | Search text (asset code/issuer, never secret-shaped input), IP, timing                        | Horizon operator, network                |
-| `SendForm` for `name*domain` on typing, review, and confirm           | `GET https://{domain}/.well-known/stellar.toml`, then `GET {FEDERATION_SERVER}?q=name*domain&type=name` | Typed **federation name and domain** to that domain, IP, timing (no account id)               | That domain's server, network            |
-| `StatusPage` "Check Horizon" button (explicit click)                  | `GET {horizonUrl}/`                                                                                     | IP, timing                                                                                    | Horizon operator, network                |
-| `ContractInvokeForm` "Simulate" button (explicit click)               | Soroban RPC JSON-RPC: `getAccount(source)`, `simulateTransaction(unsigned tx)`, `getLedgerEntries`      | **Connected account**, contract id, function name, arguments, IP, timing                      | Soroban RPC operator, network            |
-| `StreamViewer` refresh (explicit click, configured testnet contract)  | Soroban RPC `simulateTransaction` (`get_stream`, token metadata), `getLatestLedger`                     | Account-independent read, stream id, contract id, IP, timing                                  | Soroban RPC operator, network            |
-| Anchors page SEP-24 flow (explicit user action)                       | `testanchor.stellar.org`: SEP-10 `/auth` and `/sep24` requests, plus interactive popup                  | **Account public key** (and signed SEP-10 challenge), IP, data typed into the anchor          | Test anchor operator, network            |
-| Explorer links (only when clicked)                                    | `https://stellar.expert/...`                                                                            | Account/tx in URL, IP, at click time                                                          | Explorer operator, network               |
+| Caller / trigger                                                      | Request                                                                                                                                                            | Identifiers sent                                                                              | Observer                                 |
+| --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------- | ---------------------------------------- |
+| App load, any route                                                   | `GET /`, `/_next/static/*`, `/icon.svg`, self-hosted fonts                                                                                                         | IP, user-agent, requested path, TLS SNI (no app cookies)                                      | Hosting provider (Netlify), network      |
+| `WalletProvider` → `account.ts` on unlock, refresh, send, trustline   | `GET {horizonUrl}/accounts/{G…}`                                                                                                                                   | **Account public key** in URL path, IP, user-agent, timing; retried up to 3× on 429/5xx/reset | Horizon operator (SDF), network          |
+| `WalletProvider` → `reserves.ts` on unlock and every balance refresh  | `GET {horizonUrl}/ledgers?order=desc&limit=1`                                                                                                                      | IP, user-agent, timing (no account id in the request, but correlated by IP/time)              | Horizon operator, network                |
+| `Header` → `RpcHealthBadge` on **every route**, locked or unlocked    | Soroban RPC JSON-RPC: `getHealth`, `getLatestLedger`, `getNetwork` (3 POSTs, about every 10s while visible)                                                        | IP, user-agent, timing; no account id, but a steady ~10s heartbeat identifies an open Nyx tab | Soroban RPC operator (SDF), network      |
+| `WalletProvider` → payment watcher (unlocked, visible)                | `GET {horizonUrl}/accounts/{G…}/operations?order=desc&limit=1`, then `?order=asc&limit=20&cursor=…` about every 5s; `GET /accounts/{G…}` reconcile about every 30s | **Account public key**, cursor, IP, timing                                                    | Horizon operator, network                |
+| Dashboard claimable-balances panel                                    | `GET {horizonUrl}/claimable_balances?claimant={G…}&limit=…`                                                                                                        | **Account public key** as claimant, IP, timing                                                | Horizon operator, network                |
+| `HistoryList` → `payments.ts` on dashboard open and **Load more**     | `GET {horizonUrl}/accounts/{G…}/payments?limit=20&order=desc[&cursor=…]`                                                                                           | **Account public key**, cursor, IP, timing                                                    | Horizon operator, network                |
+| History memo enrichment (`payments.ts`) for each unique tx on a page  | `GET {horizonUrl}/transactions/{hash}` (parallel, one per unique hash)                            | **Transaction hashes** linked to the account, IP, timing                                      | Horizon operator, network                |
+| `SendForm` → `payments.fetchBaseFee()` on review and again on confirm | `GET {horizonUrl}/fee_stats`                                                                                                                                       | IP, timing (no account id in the request, but correlated by IP/time)                          | Horizon operator, network                |
+| Send confirm / trustline add / remove / log out (none)                | `POST {horizonUrl}/transactions` with signed XDR                                                                                                                   | **Transaction** (source, destination, asset, amount, memo, signature), IP, timing             | Horizon operator, network, public ledger |
+| `BalanceList` Friendbot button (explicit click)                       | `GET {friendbotUrl}?addr={G…}`                                                                                                                                     | **Account public key**, IP                                                                    | SDF Friendbot, network                   |
+| `AssetSearch` on typing in trustlines (debounced)                     | `GET {horizonUrl}/assets?asset_code=…[&asset_issuer=…]&limit=200` (pagination on same origin)                                                                      | Search text (asset code/issuer, never secret-shaped input), IP, timing                        | Horizon operator, network                |
+| `SendForm` for `name*domain` on typing, review, and confirm           | `GET https://{domain}/.well-known/stellar.toml`, then `GET {FEDERATION_SERVER}?q=name*domain&type=name`                                                            | Typed **federation name and domain** to that domain, IP, timing (no account id)               | That domain's server, network            |
+| `StatusPage` "Check Horizon" button (explicit click)                  | `GET {horizonUrl}/`                                                                                                                                                | IP, timing                                                                                    | Horizon operator, network                |
+| `ContractInvokeForm` "Simulate" button (explicit click)               | Soroban RPC JSON-RPC: `getAccount(source)`, `simulateTransaction(unsigned tx)`, `getLedgerEntries`                                                                 | **Connected account**, contract id, function name, arguments, IP, timing                      | Soroban RPC operator, network            |
+| `StreamViewer` refresh (explicit click, configured testnet contract)  | Soroban RPC `simulateTransaction` (`get_stream`, token metadata), `getLatestLedger`                                                                                | Account-independent read, stream id, contract id, IP, timing                                  | Soroban RPC operator, network            |
+| Anchors page SEP-24 flow (explicit user action)                       | `testanchor.stellar.org`: SEP-10 `/auth` and `/sep24` requests, plus interactive popup                                                                             | **Account public key** (and signed SEP-10 challenge), IP, data typed into the anchor          | Test anchor operator, network            |
+| Explorer links (only when clicked)                                    | `https://stellar.expert/...`                                                                                                                                       | Account/tx in URL, IP, at click time                                                          | Explorer operator, network               |
 
 Notes on the inventory:
 
@@ -52,19 +56,24 @@ Notes on the inventory:
   policy. Error responses and logs are redacted in `lib/errors.ts`; secret
   keys are never included in any request.
 - There is no service worker, no background sync, and no push notification.
-- A separate incoming-payment watcher proposal adds periodic
-  `/accounts/{G…}/operations` polling while unlocked and visible. It must be
-  reviewed against this document when merged (pause when hidden/locked,
-  single subscription per account+network, cursor persistence described
-  there).
+- The incoming-payment watcher (merged) polls `/accounts/{G…}/operations`
+  about every 5s and reconciles against `/accounts/{G…}` about every 30s,
+  while unlocked and visible. It pauses on `document.hidden`, stops on lock,
+  keeps one subscription per account+network, and stores its resume cursor in
+  localStorage as `nyx.watcher.cursor.v1:<network>:<G…>` (see capture below).
+- `RpcHealthBadge` is the one request that is **not** tied to wallet state:
+  it runs from the header on every route, including `/unlock`, so a locked
+  wallet still sends a Soroban RPC heartbeat about every 10s. See the capture
+  finding below; it is the main gap between this inventory and the build at
+  `16e8e8d`.
 
 ## Data-flow by session state
 
-| State                      | Outbound requests                                                                                                                                                                                                                                                                                                                                                         | What is exposed / retained                                                                                                                                                                                                                                               |
-| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Locked** (wallet stored) | Static app assets only. No Horizon account, history, fee, or asset requests are made by Nyx while locked. A user who explicitly clicks a status/anchor/contract/stream action on a reachable page can still cause that explicit request.                                                                                                                                  | Host sees IP/UA/path. Encrypted keystore `nyx.keystore.v1` stays in localStorage; contacts and recent contract calls may also be in localStorage. No secret key leaves the browser. Account data from the previous session is cleared from memory.                       |
-| **Unlocked**               | Static assets, plus `GET /accounts/{G…}` on unlock/refresh/send/trustline, history + memo requests on dashboard, `/fee_stats` on send review/confirm, `/assets` on search, federation lookups on typed `name*domain`, and `POST /transactions` on confirm.                                                                                                                | Horizon sees the account public key, IP, and when the user unlocks/refreshes/navigates. Memo requests reveal transaction hashes. Hosting provider sees IP/UA. Auto-lock (5 min idle) and Lock stop further scheduled/automatic account requests and clear account state. |
-| **Background tab**         | No separate periodic polling loop on current `main`; the dashboard refreshes on demand, rate-limited to at least 10 seconds between polls (see `docs/architecture.md`). An in-flight request when the tab hides finishes (browser/network timing). Friendbot confirmation polling already waits while hidden. Auto-lock fires after 5 minutes idle and locks the session. | Horizon still sees requests made just before hiding and the IP. The browser may throttle timers while hidden; the auto-lock timer is the existing mechanism that ends the unlocked session.                                                                              |
+| State                      | Outbound requests                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | What is exposed / retained                                                                                                                                                                                                                                                                                                              |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Locked** (wallet stored) | Static app assets only from the app origin. No Horizon account, history, fee, asset, claimable-balance, or watch requests are made by Nyx while locked (verified in the capture below). **But** `RpcHealthBadge` still POSTs `getHealth`/`getLatestLedger`/`getNetwork` to Soroban RPC about every 10s on `/unlock`. A user who explicitly clicks a status/anchor/contract/stream action on a reachable page can still cause that explicit request.                                                     | Host sees IP/UA/path; the Soroban RPC operator sees the locked tab's IP, user-agent, and a ~10s heartbeat. Encrypted keystore `nyx.keystore.v1` stays in localStorage; contacts and recent contract calls may also be in localStorage. No secret key leaves the browser. Account data from the previous session is cleared from memory. |
+| **Unlocked**               | Static assets, plus `GET /accounts/{G…}` on unlock/refresh/send/trustline, `/ledgers?order=desc&limit=1` for reserve params, `/claimable_balances?claimant={G…}` and `/accounts/{G…}/payments` on the dashboard, watcher `/accounts/{G…}/operations` about every 5s plus a 30s `/accounts/{G…}` reconcile, `/fee_stats` on send review/confirm, `/assets` on search, federation lookups on typed `name*domain`, and `POST /transactions` on confirm. Soroban RPC health POSTs continue about every 10s. | Horizon sees the account public key, IP, and when the user unlocks/refreshes/navigates. Memo requests reveal transaction hashes. Hosting provider sees IP/UA. Auto-lock (5 min idle) and Lock stop further scheduled/automatic account requests and clear account state.                                                                |
+| **Background tab**         | Hidden-tab polling stops: the watcher and `RpcHealthBadge` both pause on `document.hidden`. The capture measured zero Horizon and zero Soroban RPC requests in 14s with the tab hidden. An in-flight request when the tab hides finishes (browser/network timing). The dashboard otherwise refreshes on demand, rate-limited to at least 10 seconds between polls (see `docs/architecture.md`). Auto-lock fires after 5 minutes idle and locks the session.                                             | Horizon still sees requests made just before hiding and the IP. The browser may throttle timers while hidden; the auto-lock timer is the existing mechanism that ends the unlocked session.                                                                                                                                             |
 
 ## What can be inferred
 
@@ -77,7 +86,15 @@ Notes on the inventory:
   between the account and the person/IP/timing, and between multiple accounts.
 - **Activity patterns:** opening the dashboard triggers account + history
   requests; "Load more" reveals pagination interest; Send triggers fee stats
-  then a submission; trustline search reveals asset interest.
+  then a submission; trustline search reveals asset interest. The watcher
+  makes the unlocked session look alive: `/accounts/{G…}/operations` about
+  every 5s plus a `/accounts/{G…}` reconcile about every 30s, for as long as
+  the tab is visible and unlocked.
+- **Session presence without an account id:** `RpcHealthBadge` sends three
+  Soroban RPC POSTs about every 10s from every Nyx route, including the
+  locked `/unlock` screen. No account key is sent, but the cadence, IP, and
+  user-agent mark the start and end of a browser session to the RPC operator,
+  and can be correlated with Horizon requests from the same IP and time.
 - **Shared device:** browser HTTP cache, back/forward cache, and disk cache
   may retain response bodies for account/history/fee/asset requests; the
   encrypted keystore stays in localStorage until Log out. Someone using the
@@ -197,6 +214,20 @@ no-store`), plus documenting a clear-on-lock action for local state.
 - **Does not protect against:** the host seeing IP/UA and when the user
   visits; DNS/TLS metadata; the wallet's own Horizon requests.
 
+### 8. Gate or slow the Soroban RPC health heartbeat
+
+- **Benefit:** the badge is the only request Nyx makes from a locked wallet
+  and the only periodic request on pages that have no Soroban feature. Only
+  polling on pages that use Soroban, slowing the interval, or making the
+  check user-triggered removes a ~10s presence signal and a third-party
+  observer from routes that never needed it.
+- **Cost:** the header badge becomes stale or on-demand on pages that do not
+  poll; a user loses the at-a-glance RPC status. Small UI change, no signing
+  or keystore effect.
+- **Does not protect against:** requests the user explicitly triggers, the
+  Horizon account-key exposure on unlock, or on-chain correlation. The RPC
+  health payload itself carries no account id.
+
 ## Proposed user-facing disclosure (draft — maintainer approval required)
 
 Proposed placement: a "Privacy" card on `/status` (linked from the footer and
@@ -215,8 +246,9 @@ anonymity or unlinkability.
 >   address, and when you use Nyx.
 > - Friendbot, only when you click the funding button (it sees your public
 >   address and IP).
-> - Stellar's Soroban RPC or a test anchor, only when you use contracts,
->   streams, or the anchor flow.
+> - Stellar's Soroban RPC to check network health from the header, and a test
+>   anchor when you use the anchor flow.
+> - Soroban RPC for contract or stream features, only when you use them.
 > - A domain you type for a federation name (`name*domain`), to ask that
 >   domain where the name points.
 >
@@ -244,12 +276,13 @@ maintainer review.
 | P0       | Fetch `cache: "no-store"` for account/history/fee/asset responses (and verify no sensitive cache headers)     | S (2–4 h)    | `lib/stellar/client.ts`, `payments.ts`, `asset-search.ts`; read-path maintainer review           |
 | P0       | Add regression tests that locked state makes no Horizon account/history requests and lock clears state        | S (2–4 h)    | `tests/`, component/service tests; guards future features                                        |
 | P0       | Add memo enrichment lazily / reduce tx-hash fan-out on history page                                           | M (1 day)    | `lib/stellar/payments.ts`, `components/HistoryList.tsx`; keep plain-language errors              |
+| P0       | Stop the Soroban RPC heartbeat from locked and non-Soroban routes, or make it user-triggered/slower           | S (2–4 h)    | `components/RpcHealthBadge.tsx`, `lib/stellar/health.ts`; implemented in PR #12 (pending merge) |
 | P1       | Add Tor/VPN and shared-device guidance to user docs / status page                                             | S (1–2 h)    | `docs/privacy.md`, `app/status/page.tsx`; no code changes                                        |
 | P1       | Request coalescing + short-TTL in-memory cache with invalidate-on-submit/lock                                 | M (1–2 d)    | read path `account.ts`/`payments.ts`; requires careful `tx_bad_seq` handling tests               |
 | P1       | Clear local state/cache on lock (contacts/recent data choice documented; browser cache guidance)              | M (1 day)    | `components/WalletProvider.tsx`, local stores; session internals maintainer-only                 |
 | P2       | Design and implement opt-in configurable Horizon endpoint with untrusted warning, HTTPS validation, `/status` | L (2–4 d)    | `lib/env.ts`/`config.ts`, CSP, `/status`; deploy/build config maintainer-only; adversarial tests |
 | P2       | Cross-check balances/fee against a second source option (for configurable endpoint users)                     | L (2–3 d)    | read path; design first — cannot trust one lying endpoint to verify another                      |
-| P2       | Review watcher/pricing polling privacy when those features land (ETag/conditional requests, visibility pause) | S (half day) | `lib/stellar/watcher.ts`, `valuation.ts` in their PRs; map must be updated                       |
+| P1       | Review watcher/pricing polling privacy (conditional requests, visibility pause, reconcile cadence)            | S (half day) | `lib/stellar/watcher.ts`, `valuation.ts`; this map must be updated with any change               |
 
 ## Verification of this inventory
 
@@ -264,7 +297,69 @@ start`) serves only app-origin JS/CSS/fonts/icon; Next self-hosts
   `next/font`; no third-party runtime origin appears in the document.
   Response headers include `Referrer-Policy: no-referrer` and the CSP (local
   build only; deployed headers not verified here).
-- Limitation: this environment had no live browser network capture. A
-  maintainer should run the app with DevTools → Network (or a proxy) once and
-  reconcile against the table above; if any request is missed, update this
-  document in the same PR as that finding.
+
+## Live network capture (2026-12-20)
+
+Run against the local production build (`NEXT_PUBLIC_STELLAR_NETWORK=testnet`,
+`npm run build && npm start`) in headless Chromium, with real network access
+(no request mocks, no proxy interception of Stellar traffic). One throwaway
+testnet wallet was created through the UI, funded with the in-app Friendbot
+button, then exercised in unlocked, hidden-tab, and locked states. The capture
+recorded every request by origin, path, query-key names, and response status.
+The throwaway account key is omitted on purpose; it holds testnet play money
+only.
+
+### Requests observed
+
+| State / action                                    | Requests observed (abbreviated)                                                                                                                                                                                                                                     |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| First visit, no wallet stored                     | App document, `/_next/static/*` JS/CSS/fonts; 3× `POST https://soroban-testnet.stellar.org` (RPC health)                                                                                                                                                            |
+| Create wallet → dashboard (unfunded, then funded) | `GET /accounts/{G…}` (404 first, 200 after funding), `GET /ledgers?order=desc&limit=1`, `GET /claimable_balances?claimant={G…}&limit=…`, `GET /accounts/{G…}/payments?limit=20&order=desc` (404 while unfunded), `GET /accounts/{G…}/operations?order=desc&limit=1` |
+| Friendbot button (explicit click)                 | `GET https://friendbot.stellar.org/?addr={G…}`, then the account refresh above                                                                                                                                                                                      |
+| Dashboard, idle 12s                               | `GET /accounts/{G…}/operations?order=asc&limit=20&cursor=…` about every 5s; `GET /accounts/{G…}` reconcile about every 30s; `GET /accounts/{G…}` + `/ledgers` on refresh                                                                                            |
+| Trustlines, typed `USDC`                          | `GET /assets?asset_code=USDC&limit=200`, then 4 cursor pages `?asset_code=USDC&cursor=…&limit=…&order=asc`; watcher polls continued                                                                                                                                 |
+| Send, Review payment                              | `GET /fee_stats`; watcher polls continued                                                                                                                                                                                                                           |
+| Status, "Check Horizon" (explicit click)          | `GET /` on `horizon-testnet.stellar.org`                                                                                                                                                                                                                            |
+| Hidden tab, 14s (real `visibilityState: hidden`)  | **No Horizon requests and no Soroban RPC requests.** Watcher and RPC badge paused, as designed                                                                                                                                                                      |
+| Lock, then reload `/unlock`, 8s                   | **No Horizon requests.** 3× `POST https://soroban-testnet.stellar.org` (RPC health) about every 10s                                                                                                                                                                 |
+
+Response headers seen on the captured Horizon calls: `Cache-Control:
+no-cache, no-store, max-age=0` and `Access-Control-Allow-Origin` echoing the
+app origin. The app document (checked on the same local build) carries the
+full CSP from `next.config.mjs` and `Referrer-Policy: no-referrer`. No cookies
+were set by the app origin, and no third-party script or font is referenced
+in the served HTML.
+
+### Findings that changed this document
+
+1. **RPC health is not in the original inventory and runs in every state.**
+   The header badge sends three Soroban RPC POSTs (`getHealth`,
+   `getLatestLedger`, `getNetwork`) about every 10s on every route, including
+   the locked `/unlock` screen. The inventory, locked-state row, inferences,
+   and backlog above are updated for it.
+2. **Watcher polling is now merged, not a proposal.** `/operations` about
+   every 5s with a 30s `/accounts/{G…}` reconcile; it pauses on hidden tabs
+   and stops on lock (both verified). The cursor is persisted in localStorage
+   as `nyx.watcher.cursor.v1:<network>:<G…>` and survives lock/log out.
+3. **Claimable-balances and reserve requests were missing.** The dashboard
+   also sends `/claimable_balances?claimant={G…}` and
+   `/ledgers?order=desc&limit=1`; both are in the inventory now.
+4. **Asset search paginates.** One search fired five `/assets` requests (one
+   first page plus four cursor pages), so the inventory states pagination
+   rather than a single call.
+
+### Capture limitations
+
+- Flows that need configured or third-party resources were not exercised:
+  send confirm (`POST /transactions`), trustline add/remove submit, SEP-0002
+  federation (`name*domain`), SEP-24 anchors, contract `Simulate`, StreamPay,
+  market order book, and explorer links. Their rows above are from code
+  inspection, not from this capture.
+- The capture ran behind the chat's hosting preview proxy, which injected its
+  own Cloudflare beacon (`static.cloudflareinsights.com/beacon.min.js`,
+  `POST /cdn-cgi/rum`) into the served page. That script is **not** in the
+  app's HTML, CSP, or build output, and the app origin's own document headers
+  (verified directly on `next start`) block it; it is a proxy artefact and is
+  excluded from the table above.
+- A maintainer should repeat this on the deployed testnet URL once, because
+  deployed headers and hosting behaviour can differ from the local build.
