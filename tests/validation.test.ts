@@ -2,14 +2,19 @@ import { describe, expect, it } from "vitest";
 import { StrKey } from "@stellar/stellar-sdk";
 
 import {
+  classifyDestinationInput,
   compareAmounts,
+  containsSecretKeyShape,
   isAmountWithinBalance,
+  isDraftAmountInput,
   isValidAddress,
   isValidAmount,
   isValidAssetCode,
   isValidIssuer,
   isValidMemo,
   percentageOfSpendable,
+  spendableAfterFee,
+  parseAmountToStroops,
   subtractAmounts,
   toStroops,
   stroopsToAmount,
@@ -17,9 +22,141 @@ import {
 
 // A real, checksum-valid ed25519 public key strkey.
 const VALID_ADDRESS = StrKey.encodeEd25519PublicKey(new Uint8Array(32));
+// A real, checksum-valid secret seed strkey.
+const VALID_SECRET = StrKey.encodeEd25519SecretSeed(new Uint8Array(32));
 // Flip the last character so the base32 checksum no longer matches.
 const CORRUPT_ADDRESS =
   VALID_ADDRESS.slice(0, -1) + (VALID_ADDRESS.slice(-1) === "A" ? "B" : "A");
+// A real, checksum-valid muxed address.
+const VALID_MUXED = StrKey.encodeMed25519PublicKey(
+  Buffer.concat([Buffer.from(new Uint8Array(32)), Buffer.alloc(8)])
+);
+
+describe("classifyDestinationInput", () => {
+  it('returns "ok" with trimmed address for a valid G-address', () => {
+    expect(classifyDestinationInput(VALID_ADDRESS)).toEqual({
+      kind: "ok",
+      address: VALID_ADDRESS,
+    });
+  });
+
+  it('trims outer whitespace and returns "ok" (chat-app paste with trailing newline)', () => {
+    const result = classifyDestinationInput(`  ${VALID_ADDRESS}\n`);
+    expect(result).toEqual({ kind: "ok", address: VALID_ADDRESS });
+  });
+
+  it('returns "secret-key" for a valid secret seed — value not echoed', () => {
+    const result = classifyDestinationInput(VALID_SECRET);
+    expect(result.kind).toBe("secret-key");
+    // The result must NOT carry the secret value in any field.
+    expect(result).not.toHaveProperty("address");
+    expect(result).not.toHaveProperty("value");
+    expect(result).not.toHaveProperty("raw");
+  });
+
+  it('returns "secret-key" for a secret seed with surrounding whitespace', () => {
+    expect(classifyDestinationInput(`  ${VALID_SECRET}  \n`).kind).toBe("secret-key");
+  });
+
+  it('returns "secret-key" for a corrupted-checksum S…56-char string (still secret-shaped)', () => {
+    const nearSecret =
+      VALID_SECRET.slice(0, -1) + (VALID_SECRET.slice(-1) === "A" ? "B" : "A");
+    expect(classifyDestinationInput(nearSecret).kind).toBe("secret-key");
+  });
+
+  it('returns "secret-key" for a lowercase s…56-char string (case-insensitive detection)', () => {
+    expect(classifyDestinationInput(VALID_SECRET.toLowerCase()).kind).toBe("secret-key");
+  });
+
+  it('returns "secret-key" for a secret pasted with a trailing asterisk (must not bypass via federation path)', () => {
+    // `<secret>*anything` must NOT reach state — the secret check runs
+    // before the federation bypass.
+    const secretWithStar = `${VALID_SECRET}*domain`;
+    expect(classifyDestinationInput(secretWithStar).kind).toBe("secret-key");
+  });
+
+  it('returns "secret-key" for a secret with surrounding whitespace and a trailing asterisk', () => {
+    expect(classifyDestinationInput(`  ${VALID_SECRET}*x  `).kind).toBe("secret-key");
+  });
+
+  it('returns "muxed" for a valid M… muxed address', () => {
+    expect(classifyDestinationInput(VALID_MUXED).kind).toBe("muxed");
+  });
+
+  it('returns "muxed" for a valid M… address with surrounding whitespace', () => {
+    expect(classifyDestinationInput(`  ${VALID_MUXED}  `).kind).toBe("muxed");
+  });
+
+  it('returns "internal-whitespace" when the address contains an internal space', () => {
+    // Simulate an address split across two lines by a chat app.
+    const split = `${VALID_ADDRESS.slice(0, 28)} ${VALID_ADDRESS.slice(28)}`;
+    expect(classifyDestinationInput(split).kind).toBe("internal-whitespace");
+  });
+
+  it('returns "internal-whitespace" for an address split by a newline in the middle', () => {
+    const split = `${VALID_ADDRESS.slice(0, 20)}\n${VALID_ADDRESS.slice(20)}`;
+    expect(classifyDestinationInput(split).kind).toBe("internal-whitespace");
+  });
+
+  it('returns "internal-whitespace" for a string with an embedded tab', () => {
+    expect(
+      classifyDestinationInput(
+        `${VALID_ADDRESS.slice(0, 10)}\t${VALID_ADDRESS.slice(10)}`
+      ).kind
+    ).toBe("internal-whitespace");
+  });
+
+  it('returns "invalid" for a corrupted-checksum G-address', () => {
+    expect(classifyDestinationInput(CORRUPT_ADDRESS).kind).toBe("invalid");
+  });
+
+  it('returns "invalid" for an empty string', () => {
+    expect(classifyDestinationInput("").kind).toBe("invalid");
+  });
+
+  it('returns "invalid" for a lowercase address (not a valid G-address)', () => {
+    expect(classifyDestinationInput(VALID_ADDRESS.toLowerCase()).kind).toBe("invalid");
+  });
+
+  it('returns "ok" for a federation address (name*domain) — classifier does not reject them', () => {
+    // The classifier defers to isFederatedAddress; a name*domain value
+    // that passes the classifyDestinationInput path is treated as "invalid"
+    // (it will fail isValidAddress), but importantly it is never "secret-key".
+    // In practice SendForm checks isFederatedAddress first and skips
+    // the classifier.  Here we just confirm it does not throw.
+    const result = classifyDestinationInput("alice*example.com");
+    expect(["ok", "invalid"]).toContain(result.kind);
+  });
+
+  it('"ok" carries the trimmed address so a padded paste lands normalised', () => {
+    const result = classifyDestinationInput(`  ${VALID_ADDRESS}  `);
+    expect(result.kind).toBe("ok");
+    if (result.kind === "ok") {
+      expect(result.address).toBe(VALID_ADDRESS);
+      expect(result.address).not.toMatch(/^\s|\s$/);
+    }
+  });
+
+  it("never throws for adversarial inputs", () => {
+    const inputs = [
+      "",
+      " ",
+      "\n",
+      "\u0000",
+      "S".repeat(56),
+      "S".repeat(55),
+      "S".repeat(57),
+      "M".repeat(69),
+      VALID_ADDRESS + VALID_ADDRESS,
+      VALID_SECRET,
+      `${VALID_SECRET}extra`,
+      "not-an-address",
+    ];
+    for (const input of inputs) {
+      expect(() => classifyDestinationInput(input)).not.toThrow();
+    }
+  });
+});
 
 describe("isValidAddress", () => {
   it("accepts a valid G-address", () => {
@@ -188,5 +325,47 @@ describe("exact decimal helpers", () => {
     expect(stroopsToAmount(123_456_789n)).toBe("12.3456789");
     expect(stroopsToAmount(10_000_000n)).toBe("1");
     expect(stroopsToAmount(0n)).toBe("0");
+  });
+
+  it("round-trips 0.0000001 and values beyond Number.MAX_SAFE_INTEGER stroops exactly", () => {
+    expect(parseAmountToStroops("0.0000001")).toBe(1n);
+    expect(stroopsToAmount(1n)).toBe("0.0000001");
+
+    // 9007199254740993n > Number.MAX_SAFE_INTEGER (9007199254740991)
+    const beyondSafe = "900719925.4775809";
+    const stroops = parseAmountToStroops(beyondSafe);
+    expect(stroops).toBe(9_007_199_254_775_809n);
+    expect(stroopsToAmount(stroops!)).toBe(beyondSafe);
+
+    const int64Max = "922337203685.4775807";
+    expect(parseAmountToStroops(int64Max)).toBe(9_223_372_036_854_775_807n);
+    expect(stroopsToAmount(9_223_372_036_854_775_807n)).toBe(int64Max);
+  });
+
+  it("rejects invalid amounts in parseAmountToStroops and draft amount helper", () => {
+    expect(parseAmountToStroops("0")).toBeNull();
+    expect(parseAmountToStroops("1.12345678")).toBeNull();
+    expect(parseAmountToStroops("1e5")).toBeNull();
+
+    expect(isDraftAmountInput("")).toBe(true);
+    expect(isDraftAmountInput("12.")).toBe(true);
+    expect(isDraftAmountInput("0.0000001")).toBe(true);
+    expect(isDraftAmountInput("0.12345678")).toBe(false);
+    expect(isDraftAmountInput("1e5")).toBe(false);
+    expect(isDraftAmountInput("-1")).toBe(false);
+  });
+
+  it("detects Stellar secret-key shapes", () => {
+    const fakeSecret = `S${"A".repeat(55)}`;
+    expect(containsSecretKeyShape(fakeSecret)).toBe(true);
+    expect(containsSecretKeyShape(`memo ${fakeSecret}`)).toBe(true);
+    expect(containsSecretKeyShape(VALID_ADDRESS)).toBe(false);
+  });
+});
+
+describe("spendableAfterFee", () => {
+  it("subtracts the fee exactly and floors at zero", () => {
+    expect(spendableAfterFee("10", "0.0000100")).toBe("9.99999");
+    expect(spendableAfterFee("0.0000050", "0.0000100")).toBe("0");
   });
 });

@@ -8,6 +8,8 @@ import { useWallet } from "./WalletProvider";
 import { Button } from "./ui/Button";
 import { Badge } from "./ui/Badge";
 import { Dialog } from "./ui/Dialog";
+import { AddressFingerprint } from "./AddressFingerprint";
+import { ThemeToggle } from "./ThemeToggle";
 import { stellarConfig } from "../lib/stellar/config";
 import { RpcHealthBadge } from "./RpcHealthBadge";
 
@@ -33,7 +35,7 @@ const TABS = [
 export function Header() {
   const pathname = usePathname();
   const router = useRouter();
-  const { publicKey, accountLabel, walletStatus, lock, logout } = useWallet();
+  const { publicKey, accountLabel, walletStatus, lock, logout, watcherState } = useWallet();
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [acknowledged, setAcknowledged] = useState(false);
   const [lastWalletStatus, setLastWalletStatus] = useState(walletStatus);
@@ -63,7 +65,7 @@ export function Header() {
   };
 
   return (
-    <header className="border-b border-blush-200 bg-white">
+    <header className="border-b border-blush-200 bg-white dark:border-blush-800 dark:bg-blush-900">
       <div className="mx-auto flex w-full max-w-3xl flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3">
         <div className="flex items-center gap-6">
           <Link href="/" className="text-xl font-bold tracking-tight text-blush-700">
@@ -92,8 +94,14 @@ export function Header() {
           )}
         </div>
         <div className="flex flex-wrap items-center gap-3">
+          <ThemeToggle />
           <RpcHealthBadge />
-          <span className="rounded-full bg-blush-100 px-2.5 py-0.5 text-xs font-medium text-blush-700">
+          {watcherState && (
+            <span className="rounded-full bg-blush-100 px-2.5 py-0.5 text-xs font-medium text-blush-700 dark:bg-blush-800 dark:text-blush-300" role="status">
+              {watcherState === "live" ? "Live" : watcherState === "reconnecting" ? "Reconnecting" : "Offline"}
+            </span>
+          )}
+          <span className="rounded-full bg-blush-100 px-2.5 py-0.5 text-xs font-medium text-blush-700 dark:bg-blush-800 dark:text-blush-300">
             {stellarConfig.name}
           </span>
           {publicKey && (
@@ -103,9 +111,11 @@ export function Header() {
                   {accountLabel}
                 </span>
               )}
-              <span className="hidden max-w-[10rem] truncate font-mono text-xs text-dim min-[420px]:block">
-                {publicKey.slice(0, 6)}…{publicKey.slice(-6)}
-              </span>
+                            <AddressFingerprint
+                address={publicKey}
+                compact
+                className="max-w-[10rem] text-dim"
+              />
               <Button variant="ghost" onClick={lock}>
                 Lock
               </Button>
@@ -122,28 +132,6 @@ export function Header() {
           )}
         </div>
       </div>
-      {!isCreate && walletStatus === "unlocked" && (
-        <nav
-          aria-label="Mobile navigation"
-          className="flex items-center gap-1 overflow-x-auto border-t border-blush-200 px-4 py-2 sm:hidden"
-        >
-          {TABS.map((tab) => (
-            <Link
-              key={tab.href}
-              href={tab.href}
-              aria-current={pathname === tab.href ? "page" : undefined}
-              className={`rounded-xl px-3 py-1.5 text-sm ${
-                pathname === tab.href
-                  ? "bg-blush-100 font-medium text-blush-700"
-                  : "text-dim"
-              }`}
-            >
-              {tab.label}
-            </Link>
-          ))}
-        </nav>
-      )}
-
       <Dialog
         open={confirmOpen && walletStatus === "unlocked"}
         onClose={closeConfirm}

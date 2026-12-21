@@ -1,10 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 
 import { Button } from "../../components/ui/Button";
 import { Card, CardTitle } from "../../components/ui/Card";
+import { FormErrorSummary } from "../../components/ui/FormErrorSummary";
 import { PasswordInput } from "../../components/ui/PasswordInput";
 import { Input } from "../../components/ui/Input";
 import { useSensitiveField } from "../../components/useSensitiveField";
@@ -42,6 +43,8 @@ export default function UnlockPage() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [submitAttempted, setSubmitAttempted] = useState(false);
+  const errorSummaryRef = useRef<HTMLDivElement>(null);
 
   const clearSensitive = useCallback(() => {
     setPassword("");
@@ -71,7 +74,12 @@ export default function UnlockPage() {
   const minutes = Math.round(INACTIVITY_TIMEOUT_MS / 60_000);
 
   const submit = async () => {
-    if (!password || busy) return;
+    setSubmitAttempted(true);
+    if (!password) {
+      setTimeout(() => errorSummaryRef.current?.focus(), 0);
+      return;
+    }
+    if (busy) return;
     setBusy(true);
     setError(null);
     try {
@@ -101,7 +109,7 @@ export default function UnlockPage() {
     return (
       <Card className="mx-auto max-w-md">
         <CardTitle>Wallet data unreadable</CardTitle>
-        <p className="text-sm text-ink">
+        <p className="text-sm text-ink dark:text-ink-dark">
           The stored wallet data is damaged and cannot be decrypted, and your password
           cannot repair it. If you have your secret key backed up (starts with S, 56
           characters), import it to restore the same account — this replaces the damaged
@@ -127,34 +135,55 @@ export default function UnlockPage() {
     <Card className="mx-auto max-w-md">
       <CardTitle>Unlock your wallet</CardTitle>
       {publicKey && (
-        <p className="text-sm text-dim">
+        <p className="text-sm text-dim dark:text-dim-dark">
           Stored account:{" "}
-          <span className="font-mono text-xs text-ink">
+          <span className="font-mono text-xs text-ink dark:text-ink-dark">
             {publicKey.slice(0, 8)}…{publicKey.slice(-8)}
           </span>
         </p>
       )}
-      <div className="mt-4 flex flex-col gap-4">
+      <form
+        className="mt-4 flex flex-col gap-4"
+        noValidate
+        onSubmit={(e) => {
+          e.preventDefault();
+          void submit();
+        }}
+      >
+        <FormErrorSummary
+          ref={errorSummaryRef}
+          errors={
+            submitAttempted && !password
+              ? [{ fieldId: "unlock-password", message: "Enter your password." }]
+              : error
+                ? [{ fieldId: "unlock-password", message: error }]
+                : []
+          }
+        />
         <PasswordInput
+          id="unlock-password"
           label="Password"
+          required
+          hint="The password you chose when setting up this wallet in this browser."
+          error={submitAttempted && !password ? "Enter your password." : (error ?? undefined)}
           value={password}
           onChange={(e) => setPassword(e.target.value)}
           autoComplete="current-password"
           autoFocus
         />
-        {error && <p className="text-sm text-danger">{error}</p>}
+        {error && <p className="text-sm text-danger dark:text-danger-dark">{error}</p>}
         <div>
-          <Button onClick={() => void submit()} disabled={busy || password.length === 0}>
+          <Button type="submit" disabled={busy}>
             {busy ? "Unlocking…" : "Unlock"}
           </Button>
         </div>
-        <p className="text-xs text-dim">
+        <p className="text-xs text-dim dark:text-dim-dark">
           The key stays in memory only while unlocked and locks itself after {minutes}{" "}
           minutes of inactivity or when this tab closes.
         </p>
         <div className="border-t border-blush-200 pt-4">
-          <p className="text-sm font-medium text-ink">Forgot your password?</p>
-          <p className="mt-1 text-sm text-dim">
+          <p className="text-sm font-medium text-ink dark:text-ink-dark">Forgot your password?</p>
+          <p className="mt-1 text-sm text-dim dark:text-dim-dark">
             There is no reset email or recovery link: Nyx has no account and never
             received your password. Your password only unlocks the encrypted copy stored
             in this browser. Your secret key backup (starts with S, 56 characters) is the
@@ -179,7 +208,7 @@ export default function UnlockPage() {
             </a>
           </div>
         </div>
-      </div>
+      </form>
     </Card>
   );
 }

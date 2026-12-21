@@ -1,18 +1,37 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 
+import { Badge } from "../../components/ui/Badge";
 import { Button } from "../../components/ui/Button";
 import { DisplayPreferences } from "../../components/DisplayPreferences";
 import { Card, CardTitle } from "../../components/ui/Card";
+import { useTxTracker } from "../../components/useTxTracker";
+import {
+  translateTxFailure,
+  type TrackedTransaction,
+} from "../../lib/stellar/tx-tracker";
+import { explorerTxUrl } from "../../lib/stellar/config";
+import { stroopsToAmount } from "../../lib/stellar/validation";
 import { HORIZON_TIMEOUT_MS, withTimeout } from "../../lib/stellar/client";
 import { stellarConfig } from "../../lib/stellar/config";
 import { friendlyErrorMessage } from "../../lib/errors";
 import { Input } from "../../components/ui/Input";
+import { buildDiagnostics } from "../../lib/diagnostics";
+import {
+  formatBytes,
+  formatExactBytes,
+  formatPercentUsed,
+  getStorageHealth,
+  requestPersistentStorage,
+  type StorageHealth,
+} from "../../lib/storage-health";
 import { useWallet } from "../../components/WalletProvider";
 import { SecurityActivity } from "../../components/SecurityActivity";
 import { recordSecurityEvent } from "../../lib/wallet/security-log";
+import { useConnectivity } from "../../components/ConnectivityProvider";
+import { describeConnectivity } from "../../lib/connectivity";
 import {
   accountSummaryFilename,
   buildAccountSummary,
@@ -38,6 +57,19 @@ import {
 const BUILD_COMMIT = process.env.NEXT_PUBLIC_COMMIT_SHA ?? "local";
 
 type CheckState = "idle" | "checking" | "ok" | "error";
+
+function persistenceTone(p: StorageHealth["persistence"]): string {
+  return p === "persisted" ? "text-success dark:text-success-dark" : p === "denied" ? "text-danger dark:text-danger-dark" : "text-dim dark:text-dim-dark";
+}
+function persistenceLabel(p: StorageHealth["persistence"]): string {
+  return {
+    persisted: "Persistent storage granted",
+    "not-persisted": "Persistent storage not granted",
+    denied: "Persistent storage denied",
+    unsupported: "Persistent storage unsupported",
+    unknown: "Persistence unknown",
+  }[p];
+}
 
 // ---------------------------------------------------------------------------
 // Local Data Panel
@@ -72,7 +104,7 @@ function LocalDataPanel() {
     return (
       <Card>
         <CardTitle>Local data</CardTitle>
-        <p className="text-sm text-dim" role="status">
+        <p className="text-sm text-dim dark:text-dim-dark" role="status">
           Storage is unavailable in this browser context (private/incognito mode or
           content-blocking). No wallet data is stored here; preferences cannot be cleared.
         </p>
@@ -100,13 +132,13 @@ function LocalDataPanel() {
   return (
     <Card>
       <CardTitle>Local data</CardTitle>
-      <p className="text-sm text-dim">
+      <p className="text-sm text-dim dark:text-dim-dark">
         Everything Nyx keeps in your browser&apos;s localStorage. Sizes are approximate
         (UTF-16 bytes). Values are never shown here.
       </p>
 
       {entries.length === 0 ? (
-        <p className="mt-4 text-sm text-dim" role="status">
+        <p className="mt-4 text-sm text-dim dark:text-dim-dark" role="status">
           Nothing is stored locally right now.
         </p>
       ) : (
@@ -121,11 +153,11 @@ function LocalDataPanel() {
               className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1 py-3"
             >
               <div className="min-w-0 flex-1">
-                <p className="break-all font-mono text-xs font-medium text-ink">
+                <p className="break-all font-mono text-xs font-medium text-ink dark:text-ink-dark">
                   {entry.key}
                 </p>
                 {entry.isKeystore ? (
-                  <p className="mt-0.5 text-xs text-dim">
+                  <p className="mt-0.5 text-xs text-dim dark:text-dim-dark">
                     {entry.purpose}{" "}
                     {entry.removalPath && (
                       <Link
@@ -137,13 +169,13 @@ function LocalDataPanel() {
                     )}
                   </p>
                 ) : entry.purpose ? (
-                  <p className="mt-0.5 text-xs text-dim">{entry.purpose}</p>
+                  <p className="mt-0.5 text-xs text-dim dark:text-dim-dark">{entry.purpose}</p>
                 ) : (
                   <p className="mt-0.5 text-xs text-dim italic">
                     Unknown key — name and size only; value not shown.
                   </p>
                 )}
-                <p className="mt-0.5 text-xs text-dim">{entry.sizeLabel}</p>
+                <p className="mt-0.5 text-xs text-dim dark:text-dim-dark">{entry.sizeLabel}</p>
               </div>
 
               <div className="shrink-0">
@@ -191,11 +223,11 @@ function LocalDataPanel() {
               aria-label="Confirm clear all non-secret data"
               className="rounded-xl border border-danger bg-white p-4"
             >
-              <p className="text-sm font-medium text-ink">Clear all non-secret data?</p>
-              <p className="mt-1 text-xs text-dim">
+              <p className="text-sm font-medium text-ink dark:text-ink-dark">Clear all non-secret data?</p>
+              <p className="mt-1 text-xs text-dim dark:text-dim-dark">
                 This will remove preferences, recent contract calls, and pending anchor
                 sessions — but{" "}
-                <strong className="font-semibold text-ink">
+                <strong className="font-semibold text-ink dark:text-ink-dark">
                   not your encrypted wallet
                 </strong>
                 . The wallet stays in its current lock state; nothing will log you out.
@@ -220,7 +252,7 @@ function LocalDataPanel() {
           )}
 
           {clearAllState === "done" && (
-            <p role="status" aria-live="polite" className="text-sm text-success">
+            <p role="status" aria-live="polite" className="text-sm text-success dark:text-success-dark">
               {clearedCount === 0
                 ? "Nothing to clear — no non-secret data was stored."
                 : `Cleared ${clearedCount} entr${clearedCount === 1 ? "y" : "ies"}. Your wallet is untouched.`}
@@ -237,6 +269,7 @@ export default function StatusPage() {
   const [labelDraft, setLabelDraft] = useState(accountLabel ?? "");
   const [labelError, setLabelError] = useState<string | null>(null);
   const [state, setState] = useState<CheckState>("idle");
+  const [latencyMs, setLatencyMs] = useState<number | null>(null);
   const [detail, setDetail] = useState<string | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
   const [storageHealth, setStorageHealth] = useState<StorageHealth | null>(null);
@@ -313,10 +346,54 @@ export default function StatusPage() {
       setRequestingPersist(false);
     }
   };
+  const [copyMessage, setCopyMessage] = useState<string | null>(null);
+  const [includePublicKey, setIncludePublicKey] = useState(false);
+  const [environment, setEnvironment] = useState({
+    userAgent: "",
+    width: 0,
+    height: 0,
+    standalone: false,
+    online: true,
+  });
+  const previewRef = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    const updateEnvironment = () => {
+      setEnvironment({
+        userAgent: navigator.userAgent,
+        width: window.innerWidth,
+        height: window.innerHeight,
+        standalone: window.matchMedia("(display-mode: standalone)").matches,
+        online: navigator.onLine,
+      });
+    };
+    updateEnvironment();
+    window.addEventListener("resize", updateEnvironment);
+    window.addEventListener("online", updateEnvironment);
+    window.addEventListener("offline", updateEnvironment);
+    return () => {
+      window.removeEventListener("resize", updateEnvironment);
+      window.removeEventListener("online", updateEnvironment);
+      window.removeEventListener("offline", updateEnvironment);
+    };
+  }, []);
+  const [copiedHash, setCopiedHash] = useState<string | null>(null);
+  const { entries: tracked, dismiss: dismissTracked } = useTxTracker();
+
+  const copyHash = async (hash: string) => {
+    try {
+      await navigator.clipboard.writeText(hash);
+      setCopiedHash(hash);
+    } catch {
+      setCopiedHash(null);
+    }
+  };
+  const { snapshot, active, checkNow } = useConnectivity();
 
   const checkHorizon = async () => {
     setState("checking");
     setDetail(null);
+    setLatencyMs(null);
+    const startedAt = performance.now();
     try {
       const response = await withTimeout(
         fetch(`${stellarConfig.horizonUrl}/`, {
@@ -328,6 +405,7 @@ export default function StatusPage() {
       }
       const body = (await response.json()) as { history_latest_ledger?: number };
       setState("ok");
+      setLatencyMs(performance.now() - startedAt);
       setDetail(
         typeof body.history_latest_ledger === "number"
           ? `Reached Horizon at ledger ${body.history_latest_ledger}.`
@@ -336,7 +414,52 @@ export default function StatusPage() {
     } catch (e) {
       console.error(friendlyErrorMessage(e));
       setState("error");
+      setLatencyMs(performance.now() - startedAt);
       setDetail(friendlyErrorMessage(e, "Could not reach Horizon."));
+    }
+  };
+
+  const diagnostics = useMemo(
+    () =>
+      buildDiagnostics({
+        buildCommit: BUILD_COMMIT,
+        network: stellarConfig.name,
+        horizonUrl: stellarConfig.horizonUrl,
+        horizonPing: {
+          status:
+            state === "idle"
+              ? "not-run"
+              : state === "error"
+                ? "failed"
+                : state,
+          latencyMs,
+        },
+        userAgent: environment.userAgent,
+        viewport: { width: environment.width, height: environment.height },
+        standalone: environment.standalone,
+        online: environment.online,
+        walletState:
+          walletStatus === "locked"
+            ? "locked"
+            : walletStatus === "unlocked"
+              ? "unlocked"
+              : "no-wallet",
+        includePublicKey,
+        publicKey,
+      }),
+    [environment, includePublicKey, latencyMs, publicKey, state, walletStatus]
+  );
+
+  const copyDiagnostics = async () => {
+    setCopyMessage(null);
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error("Clipboard unavailable.");
+      await navigator.clipboard.writeText(diagnostics);
+      setCopyMessage("Diagnostics copied.");
+    } catch {
+      setCopyMessage("Clipboard unavailable. The preview is selected; copy it manually.");
+      previewRef.current?.focus();
+      previewRef.current?.select();
     }
   };
 
@@ -383,40 +506,40 @@ export default function StatusPage() {
       <DisplayPreferences />
       <Card>
         <CardTitle>Status</CardTitle>
-        <p className="text-sm text-dim">
-          What this build talks to. Useful when reporting a testnet problem: include the
+        <p className="text-sm text-dim dark:text-dim-dark">
+          What this build talks to. Useful when reporting a network problem: include the
           network and commit below.
         </p>
         <dl className="mt-4 space-y-2 text-sm">
           <div className="flex flex-wrap justify-between gap-2">
-            <dt className="text-dim">Network</dt>
-            <dd className="font-medium text-ink">{stellarConfig.name}</dd>
+            <dt className="text-dim dark:text-dim-dark">Network</dt>
+            <dd className="font-medium text-ink dark:text-ink-dark">{stellarConfig.name}</dd>
           </div>
           <div className="flex flex-wrap justify-between gap-2">
-            <dt className="text-dim">Horizon</dt>
-            <dd className="break-all font-mono text-xs text-ink">
+            <dt className="text-dim dark:text-dim-dark">Horizon</dt>
+            <dd className="break-all font-mono text-xs text-ink dark:text-ink-dark">
               {stellarConfig.horizonUrl}
             </dd>
           </div>
           <div className="flex flex-wrap justify-between gap-2">
-            <dt className="text-dim">Network passphrase</dt>
-            <dd className="break-all font-mono text-xs text-ink">
+            <dt className="text-dim dark:text-dim-dark">Network passphrase</dt>
+            <dd className="break-all font-mono text-xs text-ink dark:text-ink-dark">
               {stellarConfig.networkPassphrase}
             </dd>
           </div>
           <div className="flex flex-wrap justify-between gap-2">
-            <dt className="text-dim">Explorer</dt>
-            <dd className="break-all font-mono text-xs text-ink">
+            <dt className="text-dim dark:text-dim-dark">Explorer</dt>
+            <dd className="break-all font-mono text-xs text-ink dark:text-ink-dark">
               {stellarConfig.explorerBaseUrl}
             </dd>
           </div>
           <div className="flex flex-wrap justify-between gap-2">
-            <dt className="text-dim">Build commit</dt>
-            <dd className="font-mono text-xs text-ink">{BUILD_COMMIT}</dd>
+            <dt className="text-dim dark:text-dim-dark">Build commit</dt>
+            <dd className="font-mono text-xs text-ink dark:text-ink-dark">{BUILD_COMMIT}</dd>
           </div>
           <div className="flex flex-wrap justify-between gap-2">
-            <dt className="text-dim">Request timeout</dt>
-            <dd className="font-mono text-xs text-ink">
+            <dt className="text-dim dark:text-dim-dark">Request timeout</dt>
+            <dd className="font-mono text-xs text-ink dark:text-ink-dark">
               {Math.round(HORIZON_TIMEOUT_MS / 1000)}s
             </dd>
           </div>
@@ -426,7 +549,7 @@ export default function StatusPage() {
       {publicKey && (
         <Card>
           <CardTitle>Account nickname</CardTitle>
-          <p className="mb-3 text-sm text-dim">
+          <p className="mb-3 text-sm text-dim dark:text-dim-dark">
             This nickname stays in this browser and is tied to this wallet. Your
             public address remains the account identity.
           </p>
@@ -470,8 +593,81 @@ export default function StatusPage() {
       )}
 
       <Card>
+        <CardTitle>Copy diagnostics</CardTitle>
+        <p className="text-sm text-dim dark:text-dim-dark">
+          Review this redacted bundle before sharing. It never includes secrets, keystore
+          data, balances, or history. Your public key is excluded unless you opt in.
+        </p>
+        <label className="mt-3 flex items-center gap-2 text-sm text-ink dark:text-ink-dark">
+          <input
+            type="checkbox"
+            checked={includePublicKey}
+            onChange={(event) => setIncludePublicKey(event.target.checked)}
+          />
+          Include public key
+        </label>
+        <textarea
+          ref={previewRef}
+          aria-label="Diagnostics preview"
+          className="mt-3 min-h-56 w-full rounded-md border border-line bg-surface p-3 font-mono text-xs text-ink dark:text-ink-dark"
+          value={diagnostics}
+          readOnly
+          onFocus={(event) => event.currentTarget.select()}
+        />
+        <div className="mt-3">
+          <Button variant="secondary" onClick={() => void copyDiagnostics()}>
+            Copy diagnostics
+          </Button>
+        </div>
+        {copyMessage && (
+          <p aria-live="polite" className="mt-3 text-sm text-dim dark:text-dim-dark">
+            {copyMessage}
+          </p>
+        )}
+      </Card>
+
+      <Card>
+        <CardTitle>Connectivity</CardTitle>
+        <dl className="mt-2 space-y-2 text-sm">
+          <div className="flex flex-wrap justify-between gap-2">
+            <dt className="text-dim">State</dt>
+            <dd className="font-medium text-ink" role="status" aria-live="polite">
+              {active ? describeConnectivity(snapshot) : "Paused while locked"}
+            </dd>
+          </div>
+          <div className="flex flex-wrap justify-between gap-2">
+            <dt className="text-dim">Last checked</dt>
+            <dd className="text-ink">
+              {active && snapshot.checkedAt
+                ? new Date(snapshot.checkedAt).toLocaleTimeString()
+                : "Not yet"}
+            </dd>
+          </div>
+          {active && snapshot.latencyMs !== null && (
+            <div className="flex flex-wrap justify-between gap-2">
+              <dt className="text-dim">Last round-trip</dt>
+              <dd className="text-ink">{Math.round(snapshot.latencyMs)} ms</dd>
+            </div>
+          )}
+        </dl>
+        <p className="mt-2 text-xs text-dim">
+          Nyx checks only the configured Horizon URL, and only while the wallet is
+          unlocked and this tab is visible. No third-party services are contacted.
+        </p>
+        <div className="mt-3">
+          <Button
+            variant="secondary"
+            onClick={checkNow}
+            disabled={!active || snapshot.probing}
+          >
+            {snapshot.probing ? "Checking…" : "Check again"}
+          </Button>
+        </div>
+      </Card>
+
+      <Card>
         <CardTitle>Horizon reachability</CardTitle>
-        <p className="text-sm text-dim">
+        <p className="text-sm text-dim dark:text-dim-dark">
           Makes one request to the Horizon endpoint above, from this browser.
         </p>
         <div className="mt-3">
@@ -483,7 +679,7 @@ export default function StatusPage() {
           <p
             aria-live="polite"
             className={`mt-3 text-sm ${
-              state === "error" ? "text-danger" : "text-success"
+              state === "error" ? "text-danger dark:text-danger-dark" : "text-success dark:text-success-dark"
             }`}
           >
             {detail}
@@ -493,7 +689,7 @@ export default function StatusPage() {
 
       <Card>
         <CardTitle>Public account summary</CardTitle>
-        <p className="text-sm text-dim">
+        <p className="text-sm text-dim dark:text-dim-dark">
           Download a JSON snapshot of your public address, balances, and trustlines. It
           contains no secret and is safe to share for support, but whoever receives it can
           see your balances.
@@ -504,12 +700,12 @@ export default function StatusPage() {
           </Button>
         </div>
         {!canExport && (
-          <p className="mt-3 text-sm text-dim">
+          <p className="mt-3 text-sm text-dim dark:text-dim-dark">
             Unlock the wallet and wait for balances to load before exporting.
           </p>
         )}
         {exportError && (
-          <p aria-live="polite" className="mt-3 text-sm text-danger">
+          <p aria-live="polite" className="mt-3 text-sm text-danger dark:text-danger-dark">
             {exportError}
           </p>
         )}
@@ -519,17 +715,17 @@ export default function StatusPage() {
 
       <Card>
         <CardTitle>Browser storage health</CardTitle>
-        <p className="text-sm text-dim">
+        <p className="text-sm text-dim dark:text-dim-dark">
           Your encrypted wallet lives in this browser&apos;s local storage. Browsers may
           evict non-persistent site data under storage pressure. This panel checks
           browser-level storage metadata only and never reads your keystore.
         </p>
         <dl className="mt-4 space-y-2 text-sm">
           <div className="flex flex-wrap justify-between gap-2">
-            <dt className="text-dim">Persistence</dt>
+            <dt className="text-dim dark:text-dim-dark">Persistence</dt>
             <dd
               className={`font-medium ${
-                storageHealth ? persistenceTone(storageHealth.persistence) : "text-dim"
+                storageHealth ? persistenceTone(storageHealth.persistence) : "text-dim dark:text-dim-dark"
               }`}
             >
               {storageHealth
@@ -538,9 +734,9 @@ export default function StatusPage() {
             </dd>
           </div>
           <div className="flex flex-wrap justify-between gap-2">
-            <dt className="text-dim">Usage</dt>
+            <dt className="text-dim dark:text-dim-dark">Usage</dt>
             <dd
-              className="font-mono text-xs text-ink"
+              className="font-mono text-xs text-ink dark:text-ink-dark"
               title={
                 storageHealth?.quota.usageBytes !== null &&
                 storageHealth?.quota.usageBytes !== undefined
@@ -558,9 +754,9 @@ export default function StatusPage() {
             </dd>
           </div>
           <div className="flex flex-wrap justify-between gap-2">
-            <dt className="text-dim">Quota</dt>
+            <dt className="text-dim dark:text-dim-dark">Quota</dt>
             <dd
-              className="font-mono text-xs text-ink"
+              className="font-mono text-xs text-ink dark:text-ink-dark"
               title={
                 storageHealth?.quota.quotaBytes !== null &&
                 storageHealth?.quota.quotaBytes !== undefined
@@ -603,17 +799,42 @@ export default function StatusPage() {
         </div>
 
         {persistNote && (
-          <p aria-live="polite" className="mt-3 text-sm text-dim">
+          <p aria-live="polite" className="mt-3 text-sm text-dim dark:text-dim-dark">
             {persistNote}
           </p>
         )}
 
-        <p className="mt-3 text-xs text-dim">
+        <p className="mt-3 text-xs text-dim dark:text-dim-dark">
           Persistent storage asks the browser not to evict this site&apos;s data
           automatically, but it is not a guarantee — you or your browser can still clear
           site data at any time. Always keep your secret-key backup stored safely offline.
           Bookmarking or installing Nyx can help some browsers grant persistence.
         </p>
+      </Card>
+
+      <Card>
+        <CardTitle>Submitted transactions</CardTitle>
+        <p className="text-sm text-dim">
+          Pending payments tracked from this browser. Nyx checks Horizon by hash until the
+          result is final. Tracking is read-only and never resubmits a transaction.
+        </p>
+        {tracked.length === 0 ? (
+          <p className="mt-3 text-sm text-dim">
+            No tracked transactions on this network.
+          </p>
+        ) : (
+          <ul className="mt-3 divide-y divide-blush-200">
+            {tracked.map((entry) => (
+              <TrackedRow
+                key={entry.hash}
+                entry={entry}
+                copied={copiedHash === entry.hash}
+                onCopy={() => void copyHash(entry.hash)}
+                onDismiss={() => dismissTracked(entry.hash)}
+              />
+            ))}
+          </ul>
+        )}
       </Card>
 
       <div className="text-center">
@@ -625,5 +846,84 @@ export default function StatusPage() {
         </Link>
       </div>
     </div>
+  );
+}
+
+function TrackedRow({
+  entry,
+  copied,
+  onCopy,
+  onDismiss,
+}: {
+  entry: TrackedTransaction;
+  copied: boolean;
+  onCopy: () => void;
+  onDismiss: () => void;
+}) {
+  const amount = stroopsToAmount(BigInt(entry.amountStroops));
+  const asset = entry.assetCode === "native" ? "XLM" : entry.assetCode;
+  const failure =
+    entry.status === "failed" && entry.resultCodes
+      ? translateTxFailure(entry.resultCodes)
+      : null;
+
+  return (
+    <li className="flex flex-col gap-2 py-3 text-sm">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="font-medium text-ink">
+          {amount} {asset} to {entry.destination.slice(0, 6)}…
+          {entry.destination.slice(-4)}
+        </span>
+        {entry.status === "pending" && <Badge tone="blush">pending</Badge>}
+        {entry.status === "success" && <Badge tone="success">confirmed</Badge>}
+        {entry.status === "failed" && <Badge tone="danger">failed</Badge>}
+        {entry.status === "unknown" && (
+          <Badge tone="neutral">unknown — check explorer</Badge>
+        )}
+      </div>
+      <p className="break-all font-mono text-xs text-dim">{entry.hash}</p>
+      {entry.status === "pending" && (
+        <p className="text-xs text-dim" aria-live="polite">
+          Waiting for the network to confirm this transaction. Poll attempts:{" "}
+          {entry.attempts}.
+        </p>
+      )}
+      {entry.status === "unknown" && (
+        <p className="text-xs text-dim">
+          Nyx did not find this hash within the tracking window. It is not assumed failed
+          — copy the hash and check the explorer.
+        </p>
+      )}
+      {failure && (
+        <div className="rounded-xl border border-danger/30 bg-danger/5 px-3 py-2 text-xs text-danger">
+          <p>{failure.summary}</p>
+          <p className="mt-1 font-medium">Next step: {failure.nextStep}</p>
+        </div>
+      )}
+      <div className="flex flex-wrap items-center gap-3">
+        <button
+          type="button"
+          onClick={onCopy}
+          className="text-xs font-medium text-blush-500 hover:text-blush-600"
+        >
+          {copied ? "Copied!" : "Copy hash"}
+        </button>
+        <a
+          href={explorerTxUrl(entry.hash)}
+          target="_blank"
+          rel="noreferrer"
+          className="text-xs font-medium text-blush-500 hover:text-blush-600"
+        >
+          View in explorer
+        </a>
+        <button
+          type="button"
+          onClick={onDismiss}
+          className="text-xs font-medium text-dim hover:text-ink"
+        >
+          {entry.status === "pending" ? "Stop tracking" : "Dismiss"}
+        </button>
+      </div>
+    </li>
   );
 }

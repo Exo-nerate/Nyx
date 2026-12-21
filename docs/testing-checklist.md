@@ -9,6 +9,60 @@ browser with the Nyx dev server running (`npm run dev`) — no extensions.
 Nyx is self-custody: it creates its own keys, encrypts them with a password
 you choose, and signs locally.
 
+## 0. Onboarding checklist (fresh account)
+
+Automated step-logic coverage is in `tests/onboarding-checklist.test.ts`
+(`deriveOnboardingSteps` and `allStepsDone` — 27 cases covering all
+step-status combinations, error/unknown paths, and auto-hide logic). The
+manual pass below checks the rendered component and localStorage behaviour,
+which the pure-logic tests do not cover.
+
+- [ ] **Fresh wallet, unfunded:** create a wallet (step 1 below), land on
+      the dashboard. The "Get started with Nyx" card appears above the
+      balance card. Step 1 ("Fund your account") shows the pending icon and
+      the "Fund with Friendbot (testnet)" link. Steps 2 and 3 also show
+      pending icons.
+- [ ] **Fund via Friendbot:** click the Friendbot link. After the page
+      refreshes, step 1 ticks off (strikethrough label, success icon) and
+      the Friendbot link disappears from that step. Steps 2 and 3 remain
+      pending.
+- [ ] **Account-data loading state:** hard-reload while the account data is
+      loading — all three step icons show "…" (unknown) and no action links
+      appear, so a slow load never reads as "done".
+- [ ] **Add a trustline:** navigate to Trustlines and add any test asset.
+      Return to the dashboard. Step 2 ticks off. Step 3 remains pending.
+      The reserve note ("Stellar locks 0.5 XLM per trustline") is gone once
+      step 2 is done.
+- [ ] **Send or receive a payment:** complete one payment (send or receive).
+      Return to the dashboard. Step 3 ticks off. With all three done, the
+      checklist disappears entirely (auto-hidden).
+- [ ] **History fetch failure:** block the Horizon host in DevTools →
+      Network while on the dashboard. Step 3 shows "…" (unknown), not
+      "pending" or "done" — a failed fetch never reads as a completed step.
+      Unblock and refresh; step 3 resolves correctly.
+- [ ] **Dismiss before completion:** with at least one step still pending,
+      click **Dismiss**. The checklist disappears. A "Show setup guide ↓"
+      link takes its place. Click it — the checklist reappears.
+- [ ] **Persist across reload:** dismiss the checklist, then reload the
+      page. The dismissed state survives — the checklist stays hidden and
+      "Show setup guide ↓" is visible. Check DevTools → Application →
+      localStorage: `nyx.onboarding.v1.dismissed` = `"true"`. Delete the
+      key and reload — the checklist reappears.
+- [ ] **Corrupted stored state:** set `nyx.onboarding.v1.dismissed` to any
+      non-`"true"` string in localStorage, then reload — the checklist is
+      shown (safe default).
+- [ ] **Locked wallet:** lock the wallet (or reload, which locks the
+      session). The checklist does not appear while the wallet is locked.
+      Unlock → checklist reappears if not all steps done.
+- [ ] **Keyboard / screen-reader:** tab through the checklist — Dismiss
+      button, step action links, and Show setup guide are all reachable and
+      have visible focus rings. Each action link announces its destination
+      clearly (no "click here" text). The step list has `role="list"` and
+      `aria-label="Onboarding steps"`.
+- [ ] **Account re-merge/unfund edge case:** if an account is merged or
+      otherwise drops below the minimum reserve after completing steps, the
+      checklist re-appears on next dashboard load with the funded step back
+      to pending.
 The release procedure that uses this checklist is
 [docs/release.md](release.md). Run the manual steps below and record results
 in the release PR. Automated coverage is listed in `tests/` and `e2e/` (see
@@ -199,6 +253,38 @@ Data: [funded accounts and multi-page payments](qa-cookbook.md#recipe-6-multi-pa
 - [ ] Lock the wallet (5-minute idle) while the send form is open → routed
       to /unlock; after unlocking, nothing was signed and the form is
       intact.
+
+## 4a. Destination paste guard
+
+Automated unit coverage is in `tests/validation.test.ts`
+(`classifyDestinationInput` describe block). The manual pass below checks
+the rendered form, which the unit suite does not cover.
+
+- [ ] Paste a valid G… address with **surrounding whitespace or a trailing
+      newline** (copy from a chat app that wraps): the address lands
+      trimmed, no warning appears, the field works normally.
+- [ ] Paste a **secret key** (S… 56 chars — use the throwaway key created
+      in step 1): the field clears immediately, the secret **does not
+      appear anywhere in the page** (input, label, hint, error, console),
+      and a warning reads _"That looks like a secret key — never share it.
+      If you pasted it anywhere public, move your funds to a new wallet
+      immediately."_ The form cannot be submitted while the field is empty.
+- [ ] Paste a secret key with **surrounding whitespace**: same as above —
+      field clears, warning shows, nothing echoed.
+- [ ] Paste a **corrupted-checksum S… 56-char string** (flip the last
+      character of a real secret): still detected as secret-shaped, field
+      clears, same warning.
+- [ ] Paste a **muxed M… address** (obtain one from a Stellar SDK call in
+      the browser console): field clears, warning says "Muxed (M…)
+      addresses are not supported as destinations."
+- [ ] Paste an address split **across two lines** (insert a newline in the
+      middle): field clears, warning says "contains spaces or line
+      breaks."
+- [ ] **Type** a valid address character-by-character (or use browser
+      autofill): no warnings appear, submission proceeds normally.
+- [ ] Check DevTools → Application → React component state (or React
+      DevTools): no S… value should ever appear in `destination` state,
+      even for a fraction of a second during a secret paste.
 
 ## 5. Add a trustline and a custom asset
 
@@ -469,6 +555,7 @@ go; asset search must only ever call the configured Horizon `/assets`.
       1.66.0 exact-pinned (maintainer-approved, Chromium only, no CI
       change in this PR); suite passes 3× locally with failure artefacts.
 
+
 ## 18. Orderbook viewer (issue #48, read-only)
 
 Automated: `tests/orderbook.test.ts` (normal/empty/one-sided/large/
@@ -738,3 +825,376 @@ separate follow-up audit.
       copy/refresh outcomes, and error alerts.
 - [ ] Resize to 320px / 200% zoom → no horizontal overflow, controls remain
       reachable and ≥44px tall.
+## 27. Accessibility: reduced motion, forced colors, focus (issue #143)
+
+Automated coverage: `tests/anchor-ledger.test.ts` and
+`tests/soroban-events.test.ts` cover the new data logic, not the CSS. The
+checks below are the visual/manual pass every future UI PR must run.
+Emulate both media features in DevTools → Rendering before starting.
+
+- [ ] **Reduced motion** (`prefers-reduced-motion: reduce`): no transition or
+      animation runs. Loading and status changes stay visible as text (for
+      example "Encrypting your wallet…", "Reading events…", "Checking
+      metadata…"); nothing important is conveyed by motion alone.
+- [ ] **Forced colors** (`forced-colors: active`): buttons keep a visible
+      border in system colours and primary/secondary/danger/ghost styles stay
+      distinguishable; disabled controls read as disabled text.
+- [ ] Forced colors: inputs keep an edge; an invalid input uses a thicker
+      dashed edge and its `role="alert"` text; disabled inputs read grey.
+- [ ] Forced colors: badge tones stay distinguishable by border style
+      (double = success, dashed = danger, dotted = neutral), never by
+      background colour alone.
+- [ ] Forced colors: cards keep an edge without their shadow; the current
+      navigation tab (`aria-current="page"`) shows an outline and underline.
+- [ ] **Keyboard focus**: Tab through every page. Every button, link, input,
+      select, textarea, and dialog control shows the standard
+      `--nyx-focus-ring` outline with the light halo. A mouse click on the
+      same controls does **not** show the ring.
+- [ ] Focus ring is visible on `blush-500` primary buttons (the halo keeps it
+      off the button fill) and on links inside blush-100 surfaces.
+- [ ] **320px width / 200% zoom**: scoped primitives (Button, Input, Card,
+      Badge, Dialog and the two new panels) cause no horizontal page scroll
+      and no clipped text; long contract ids, hashes, and base64 values wrap.
+- [ ] Dialog: Esc, backdrop, and focus cycling still work with reduced motion
+      and forced colors on.
+
+## 26. Scan-to-pay QR camera input (mobile)
+
+Automated coverage is `tests/scan-payload.test.ts` (strict payload parser),
+`tests/qr-scanner.test.ts` (mocked `BarcodeDetector` / `getUserMedia` stream
+lifecycle), and `e2e/send.spec.ts` (rendered Send form + scanner modal). Run
+the manual pass below on a mobile browser (HTTPS or `localhost`):
+
+- [ ] At 320px mobile width on `/send`: the **Scan QR** button is clearly
+      labelled, wraps cleanly without horizontal overflow, and does not
+      request camera permission until tapped.
+- [ ] Supported browser (e.g. Android Chrome): tap **Scan QR**, grant camera
+      permission, and scan the QR on `/receive` → scanner closes, camera
+      indicator turns off immediately, the destination field is pre-filled
+      with the `G…` address (still editable), and the form does **not**
+      auto-submit or skip **Review payment**.
+- [ ] Scan a secret key (`S…`), URL (`https://…`), or `web+stellar:` QR →
+      plain explanation shown, destination stays untouched, and the scanned
+      payload is never echoed back in full.
+- [ ] Deny camera permission (or test while camera is busy in another app) →
+      clear error message shown, and pasting into **Destination address**
+      continues to work normally.
+- [ ] Unsupported browser (e.g. desktop Firefox / iOS Safari without
+      `BarcodeDetector`) → no dead **Scan QR** button; honest message tells
+      the user to paste the address instead.
+- [ ] Standalone PWA mode (installed to home screen): camera opens inline
+      (`playsInline`) and stops cleanly on close/success.
+## 26. Anchor receipt (issue #127)
+
+- [ ] Generate a receipt from a local anchor record and confirm that it contains the anchor, transaction ID, direction, asset, amount, status history, network, and available transaction hash.
+- [ ] Confirm account addresses are truncated and memo contents never appear in text or JSON output.
+- [ ] Confirm secret-key-shaped and JWT-shaped values cause receipt generation to be rejected.
+- [ ] Confirm a missing transaction hash does not produce an explorer link.
+- [ ] Confirm testnet receipts clearly state they have no monetary value.
+- [ ] Confirm clipboard failure presents selectable text for manual copying.
+## 26. Price history (issue #117)
+
+- [ ] Load a trusted asset's Horizon trade aggregations for hourly and
+      daily resolutions; the most recent buckets show, not the oldest.
+- [ ] Confirm the chart and OHLC table use the same buckets and values.
+- [ ] Confirm missing buckets show "No trades" and chart gaps, never
+      interpolated prices, and a long no-trade gap does not freeze the tab.
+- [ ] Confirm decimal values retain up to seven places without
+      floating-point rounding.
+- [ ] On testnet, confirm the testnet market-data disclaimer remains
+      visible while loading and after data loads; on mainnet it does not
+      claim the prices are testnet prices.
+- [ ] Change asset and resolution and verify the previous request is
+      cancelled, new data is fetched, and previous data is marked stale
+      while loading and after a fetch error.
+## 26. Payment receipt (issue #112)
+
+- [ ] Complete a testnet payment and verify the receipt matches the confirmed review values: destination, asset and issuer, amount, memo (when present), fee, network, hash, timestamp, and explorer link.
+- [ ] For XLM, the receipt and copied summary both say `XLM`, not `native`.
+- [ ] With no memo, neither the receipt card nor copied summary contains a Memo row.
+- [ ] With a custom asset and a memo, the copied summary includes the same asset issuer and memo as the card.
+- [ ] If clipboard access is unavailable, the page displays selectable receipt text with instructions to copy it manually.
+- [ ] Long issuer and memo values wrap without causing horizontal overflow on a narrow viewport.
+- [ ] Use **Send another** and verify the previous receipt is cleared.
+## 18. Live incoming-payment watcher (issue #42)
+
+Automated coverage is `tests/watcher.test.ts` (fake transport: dedupe,
+backoff schedule/jitter, cursor resume, reconcile, cursor-expired fallback,
+catch-up cap, pause/resume, teardown, singleton registry, Horizon transport
+normalization). Run the manual steps below on testnet with two funded
+throwaway accounts (account A in Nyx, account B as sender).
+
+- [ ] Unlock account A on the dashboard. The header shows **Live** (green
+      token badge) beside the network badge.
+- [ ] From account B, send XLM to account A while watching. Within a few
+      seconds the balance updates and the incoming row appears at the top of
+      Activity with no page reload — exactly once.
+- [ ] Send a rapid burst of payments from B (e.g. 5–10 in a row). Every
+      payment appears once in Activity, the balance matches Horizon, and no
+      duplicate rows appear.
+- [ ] With DevTools → Network set to offline mid-watch, the header shows
+      **Reconnecting** or **Offline** (design tokens, not color alone — text
+      is present). Restore the network: it returns to **Live** and catches
+      up with no missed or duplicated payments.
+- [ ] Lock the wallet. No header watcher requests continue in DevTools
+      (document/operation polls stop), and after unlocking no stale account
+      data from the locked period is shown.
+- [ ] Hide the tab (switch away) for a minute, then return. No polls run
+      while hidden; on return the badge catches up and missed payments heal.
+- [ ] Simulate a long sleep beyond the catch-up cap (or wait for more than
+      50 operations while away): the balance shows the latest authoritative
+      state and the balance area shows **"Showing latest — more than 50
+      updates happened while away."** with no partial replay.
+- [ ] Force an invalid cursor in localStorage
+      (`nyx.watcher.cursor.v1:testnet:<G…>` → `not-a-cursor`) and reload: if
+      Horizon rejects the cursor with HTTP 400/410, the watcher falls back
+      visibly ("update cursor expired") and reconciles to the authoritative
+      balance.
+- [ ] Confirm a trustline change from another account/profile triggers a
+      balance refresh (not only payments), and account merge is ignored by
+      the UI without crashing.
+- [ ] Navigate between Dashboard, Send, Receive, Trustlines, and back:
+      DevTools shows only one watcher operation-poll loop per account+network
+      (no multiplied subscriptions).
+## 19. Portfolio valuation display (issue #47)
+
+Automated coverage is `tests/valuation.test.ts` (rational/exponent price
+parsing, zero/negative rejection, half-up rounding boundaries, tiny/large
+balances, sum-of-rounded-rows total, partial totals, staleness, visibility
+and rate-limit refresh policy, network switch, Horizon orderbook fixtures).
+The manual pass below is the rendered UI against live testnet Horizon.
+
+- [ ] Funded dashboard shows an **Indicative value** card below Balance, with
+      the "Testnet DEX prices only — thin markets can be manipulated" caveat,
+      Horizon orderbook source, and an "as of" time.
+- [ ] XLM row shows its exact balance rounded to 7 decimals in XLM and the
+      total equals the visible rows summed (no stray cent difference).
+- [ ] An issued asset with no DEX orderbook against XLM shows **Unpriced**
+      (not 0), is listed under "Excluded (no trustworthy price)", and the
+      total is labelled **Partial total**.
+- [ ] An issued asset with an orderbook quote shows a value; compare it
+      against the Horizon `/order_book` mid-price in DevTools to confirm the
+      displayed figure follows the source (indicative only).
+- [ ] Block the Horizon host in DevTools, wait for a refresh: the last value
+      is kept with a **Stale** badge and error text, never shown as live.
+- [ ] Hide the tab for a couple of minutes: no `/order_book` polls run while
+      hidden; returning refreshes subject to the 30s rate limit.
+- [ ] Switch network (`NEXT_PUBLIC_STELLAR_NETWORK=mainnet`, rebuild): the
+      valuation card says mainnet pricing has not been reviewed and shows no
+      stale testnet prices. Switch back: testnet prices reload fresh.
+## 18. Pending-transaction tracker (issue #44)
+
+Automated coverage is `tests/tx-tracker.test.ts` (mocked Horizon responses for
+success, failure with result codes, not-found-yet with backoff, transient
+errors, full-window unknown, expiry/retention/cap, dedupe, network filtering,
+and history reconciliation). Manual testnet pass below.
+
+- [ ] Send a small testnet payment from `/send`; after success open `/status`:
+      the **Submitted transactions** card lists the hash as **pending** (or
+      already **confirmed** if the network finalized quickly) with amount,
+      asset, and a shortened destination.
+- [ ] Reload the browser immediately after submitting: the tracker entry
+      survives, polling resumes, and the entry resolves to **confirmed**.
+- [ ] Dashboard Activity shows the payment exactly once, linked to its hash
+      (not missing while history lags, not duplicated when history catches up).
+      Once history contains the hash, the tracker entry is retired and the
+      status card no longer lists it.
+- [ ] Deliberately submit a failing testnet payment (e.g. send a custom asset
+      to an account without a trustline): the tracker resolves it to **failed**
+      and shows plain-language text with a next step (for example, "The
+      recipient does not have a trustline…"), with no raw XDR.
+- [ ] Stop the tracker with **Dismiss** / **Stop tracking** and confirm the
+      entry is gone from storage (`nyx.tx_tracker.v1` in localStorage).
+- [ ] Simulate a hash that never appears (or block Horizon transaction lookups
+      in DevTools): after the tracking window the entry becomes **unknown —
+      check explorer** with a working **Copy hash** button, not "failed".
+- [ ] Switch network config (testnet ↔ mainnet build): tracker entries for the
+      other network are not listed and their hashes are never polled against
+      the wrong Horizon.
+- [ ] Lock the wallet while an entry is pending: polling stops (no Horizon
+      requests in DevTools); unlocking resumes tracking.
+- [ ] Confirm localStorage `nyx.tx_tracker.v1` contains only hash, network,
+      account, destination, asset, stroops amount, timestamps, and poll state —
+      no secret key, seed, password, session material, signed XDR, or builder
+      output.
+## 18. Resumable send drafts (issue #36)
+
+- [ ] **Reload mid-draft**: enter destination, asset, decimal amount (e.g.
+      `0.0000001`), and memo on `/send`, then reload (F5) and unlock within the
+      2-minute lock grace window → `/send` opens in **editing** (never
+      review/submitting), restores all fields, displays **"Restored draft —
+      please re-check"**, and re-runs validation/account/asset checks before
+      **Review payment** enables.
+- [ ] **Lock/unlock past grace window**: fill a draft, click **Lock** (or wait
+      for auto-lock), wait >2 minutes, then unlock and visit `/send` → draft is
+      cleared with a non-blocking notice and no submittable tx is resurrected.
+- [ ] **Network banner state & wrong-network draft**: verify `NetworkBanner`
+      shows `testnet`; planting a `mainnet` draft under `nyx.send_draft.v1` and
+      opening `/send` discards it with a non-blocking notice, not a crash.
+- [ ] **Corrupt / expired / wrong-version draft**: plant corrupt JSON, an old
+      schema version, or an expired `updatedAt` in `nyx.send_draft.v1` → `/send`
+      discards it cleanly with a non-blocking notice.
+- [ ] **Explicit discard & successful-send clearing**: clicking **Discard draft**
+      clears fields and removes `nyx.send_draft.v1` from `localStorage`;
+      completing a send clears `nyx.send_draft.v1` immediately on confirmation.
+- [ ] **Multi-tab & missing trustline/destination**: editing in a second tab
+      updates the first tab into **editing** with a visible notice; drafting an
+      untrusted asset or an unfunded/merged destination blocks **Review payment**
+      with an inline explanation.
+## 18. Connectivity and degraded-network UX (issue #80)
+
+Automated coverage is `tests/connectivity.test.ts` (probe classification,
+captive-portal rejection, probe timeout, debounce, rapid toggling, stop on
+lock/hidden, user-triggered check, submission guidance). The manual pass below
+uses DevTools → Network → Offline and throttling.
+
+- [ ] While unlocked, the banner shows **Online** and the `/status`
+      Connectivity card shows state, last checked time, and latency. Only the
+      configured Horizon root is requested (check DevTools → Network); no
+      third-party hosts are contacted.
+- [ ] DevTools → Offline: within ~1–2 seconds the banner shows **Offline** and
+      dashboard/history show a stale notice with the last-updated time and a
+      **Retry** button. Receive still shows the address and QR code, with an
+      offline note.
+- [ ] Toggle Offline on and back on quickly (<1s): no offline banner flash.
+- [ ] Send and Trustlines are disabled with a plain-language reason while
+      offline; the reason is announced politely and focus does not move.
+- [ ] Throttle to Slow 3G: a probe above the slow threshold shows **Degraded —
+      slow connection**, Send/Trustlines show a warning but stay usable.
+- [ ] Block the Horizon host (or simulate timeout): banner and `/status` show
+      **Degraded**, and **Check again** triggers a fresh probe. While sending,
+      the button shows progress, a timeout shows an honest error with retry,
+      and no duplicate submission is made automatically.
+- [ ] Lock the wallet: probing stops (no Horizon requests in DevTools) and the
+      banner says connectivity is paused while locked. Hide the tab: probing
+      stops until the tab is visible again.
+- [ ] Screen readers: state changes are announced via a polite live region,
+      and keyboard focus is never moved by a connectivity change.
+## 26. Anchor flow shell, recovery, and accessibility (issue #61)
+
+Automated coverage is `tests/anchors-flow.test.tsx` (neutral registry and
+capabilities, pre-checks, announcement throttle, SEP-38 indicative quotes,
+SEP-6 API client, and component tests for the SEP-24 journey, SEP-6 path,
+reload recovery, duplicate-start guard, anchor-down recovery, validation
+error summary, and account switch). Tests use the shared synthetic fixtures
+and the allowlisted testnet practice anchor; no partner is named. The manual
+pass below needs a keyboard and a narrow viewport (DevTools device toolbar).
+
+- [ ] **/anchors** shows the step indicator (`1. Details & quote` … `4. Track
+status`), a **Testnet preview** badge on testnet, and a neutral anchor
+      list with capabilities (SEP-24 / SEP-6 / SEP-38 draft) and no ranking.
+- [ ] Withdraw/deposit with an issued asset and no trustline → a plain-language
+      trustline blocker with an **Add a trustline →** link appears **before**
+      any authentication request; Start is disabled. Low spendable XLM shows
+      the reserve blocker with a **Receive XLM →** link.
+- [ ] Enter an amount and choose **Get indicative quote** → the panel is
+      labelled **Indicative quote (SEP-38 draft)** with sell/buy amounts,
+      price, and expiry; a quote failure shows a safe message and still lets
+      you continue.
+- [ ] Start a SEP-24 deposit → step moves to "You are leaving Nyx" with the
+      anchor transaction id. **Back** returns to details; the pending record
+      is still listed and Start is blocked by the duplicate-start guard
+      (Resume / Check status / Dismiss still work).
+- [ ] Reload the page at any step → pending transactions appear under
+      **Anchor sessions on this device** with Resume, Check status, and
+      Dismiss; a record started with a different account shows a notice and
+      its Resume/Check status buttons are disabled.
+- [ ] With an anchor configured for SEP-6, choose **API (SEP-6)** and start →
+      the transfer id is saved and shown; **Check status** updates it and a
+      terminal status marks it returned and scrubs any stored URL.
+- [ ] Block the anchor's transfer endpoint, then start from details → the
+      error is shown, the flow returns to details with no record created, and
+      retrying recovers.
+- [ ] Enter an invalid amount (`0`, 8 decimals) and a 29-byte memo → error
+      summary at the top lists both messages as links to the fields, receives
+      focus, and Enter on a link moves to that field.
+- [ ] Keyboard only: Tab through anchor choice, direction, asset, protocol,
+      amount, quote, memo, Start; focus moves to the step heading on each
+      stage change; stage and status changes are announced via a polite
+      live region and repeated status checks are throttled; works at 360px
+      width with no horizontal scroll.
+- [ ] Switch account mid-flow (log out/unlock another key in another tab) →
+      the flow resets to step 1 and pending transactions stay tied to the
+      original account.
+
+### Manual check result — testnet (2026-12-21)
+
+Environment: local production build with `NEXT_PUBLIC_ANCHOR_FLOW=on`, testnet
+config (`NEXT_PUBLIC_STELLAR_NETWORK=testnet`), fresh throwaway wallet created
+through `/create`, then the **Anchors** link opened from the dashboard. The
+header showed the **TESTNET** banner, so this was a testnet-only check.
+
+What I did and what I saw:
+
+- Opened `/anchors` in a 500px-wide browser window (no device toolbar). The
+  page showed the **Testnet preview** badge, the **Practice anchor — testnet
+  only, no real cash** notice, the neutral anchor directory entry **Stellar
+  Test Anchor (practice)** with **Interactive (SEP-24) · Assets: SRT**,
+  **Practice anchor**, **Testnet only**, and **Selected** (no ranking or
+  endorsement), plus the four-step indicator with `1. Details & quote` marked
+  `aria-current="step"`.
+- The live `/sep24/info` call loaded the asset limits (`min 1 · max 10`) and
+  the **Indicative quote (SEP-38 draft)** panel said this anchor does not offer
+  SEP-38 quotes in Nyx and allowed continuing.
+- With the fresh unfunded testnet account, the pre-check appeared before any
+  authentication: **This account does not exist on the network yet, so an
+  anchor cannot deposit to it. Fund it first, then come back.** with a **Fund
+  this account →** link, and **Start deposit via Stellar Test Anchor
+  (practice)** stayed disabled.
+- The polite live region announced `Step 1: choose an anchor, asset, and
+amount.` At 500px width `scrollWidth` (485) was less than the viewport, so
+  there was no horizontal scroll.
+
+Not exercised manually: a funded account starting a real SEP-24/SEP-6 transfer
+(needs testnet funds and an anchor session); those paths are covered by
+`tests/anchors-flow.test.tsx`.
+
+## 28. Create-flow progress and abandonment guard (issue #102)
+
+- [ ] On **/create** the step list shows **Create → Save secret → Set
+      password → Done**, with the current step highlighted. With a screen
+      reader, each step change is announced ("Step 2 of 4: Save secret").
+- [ ] **Import an existing secret key** shows the shorter list
+      (**Import → Key and password → Done**); there is no "Save secret" step.
+- [ ] On the secret screen, **refresh** (F5) → the browser asks before
+      leaving. Cancel keeps the secret on screen.
+- [ ] On the secret screen, click a header link (e.g. **Unlock**) → a
+      confirmation says the secret will not be shown again. Cancel stays;
+      OK leaves.
+- [ ] On the secret screen, press **Back** → same confirmation. Cancel
+      stays and Back keeps asking; OK goes to the previous page.
+- [ ] Tick "I've saved my secret key" → refresh and links no longer prompt.
+      Un-tick it → the prompts return.
+- [ ] After ticking the confirmation, press **Back** once → you leave the
+      create page with a single press (the guard's extra history entry is
+      removed when it disarms). Un-tick and re-tick, then Back: still one press.
+- [ ] No prompt appears on the choice screen, the password screen, or the
+      import path.
+- [ ] Complete setup, then refresh → you land on **/unlock**.
+- [ ] Known limits: browsers may skip the refresh prompt until you have
+      interacted with the page, and some mobile swipe-back gestures bypass it.
+- [ ] DevTools → localStorage: no `S…` secret key anywhere, and the URL never
+      contains the secret.
+
+## 29. Pinned assets and hide-zero (issue #121)
+
+- [ ] Fund an account and add two trustlines (one with a balance, one
+      zero). **Pin** the zero-balance one on the dashboard → it moves to the
+      top, above XLM, and the button reads **Pinned**.
+- [ ] With a screen reader (or DevTools accessibility tree), each pin button
+      is named with the issuer, e.g. "Pin USDC issued by GBBD…" and two
+      same-code assets from different issuers have different names.
+- [ ] The **Hide zero balances** checkbox is visible on the dashboard and on
+      Trustlines whenever the list is shown, even with only XLM.
+- [ ] Reload → pin and order are unchanged (stored under
+      `nyx.assetprefs.v1:testnet:<your G… address>`, nothing secret).
+- [ ] Tick **Hide zero balances** → zero rows disappear except XLM and
+      pinned assets; "N hidden" shows, and **Show all** unhides in one tap.
+- [ ] **Trustlines** page: same order, pins, and toggle; hidden zero
+      trustlines are counted and one tap brings back the **Remove** buttons.
+- [ ] **Send**: the asset dropdown uses the same order. Choosing an asset and
+      sending behave exactly as before.
+- [ ] Create or import a second account → it starts with no pins and
+      hide-zero off. Switch back → the first account's choices return.
+- [ ] Set the browser to block site data or use a private window → pins and
+      the toggle still work for the session with no error shown.

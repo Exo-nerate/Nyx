@@ -33,12 +33,15 @@ in [docs/adr/README.md](adr/README.md); new ones start from the
 │   account.ts    load account, balances, reserves   │
 │   reserves.ts   exact minimum-balance math (#52)   │
 │   lifecycle.ts  account states + error copy (#35)  │
+│   watcher.ts    live cursor watcher + reconcile     │
+│   valuation.ts  exact BigInt rational valuation    │
 │   payments.ts   send-tx building, history paging   │
 │   trustlines.ts changeTrust building               │
 │   streampay.ts  read-only StreamPay stream viewer  │
 │   receive-request.ts  receive requests w/ amount lock + expiry  │
 │   federation.ts SEP-0002 name*domain resolution    │
 │   validation.ts input checks, exact decimals       │
+│   draft.ts      resumable send-draft & state machine│
 ├────────────────────────────────────────────────────┤
 │ lib/env.ts      startup schema validation          │
 │ @stellar/stellar-sdk (Web Crypto for keystore)     │
@@ -62,6 +65,231 @@ and [docs/wave.md](wave.md)):
 | **Keystore, session & signing**       | `lib/wallet/keystore.ts`, `session.ts`, `storage.ts`, `wallet.ts`                                                                                                          | Key generation, AES-256-GCM/PBKDF2 encryption, in-memory key, auto-lock, XDR signing | **Maintainer-only** (ADR 0001)                                                                |
 | **Transaction builders**              | `lib/stellar/payments.ts` (tx building/submit), `lib/stellar/trustlines.ts`                                                                                                | Unsigned XDR construction and Horizon submission                                     | **Maintainer-only** (unit tests welcome)                                                      |
 | **Dependencies, build, deploy & CSP** | `package.json`, `package-lock.json`, `next.config.mjs`, `netlify.toml`, `.github/workflows/**`                                                                             | Pinned dependency graph, Content-Security-Policy headers, CI/CD                      | **Maintainer-only** (propose dependency additions in an issue first)                          |
+
+## Module map and data flow
+
+The diagram below is the real tree (`app/`, `components/`, `lib/`), not an
+aspiration. Arrows point from importer to imported module, or from a module to
+the external system it reaches. A **thick dashed border** marks code that is
+maintainer-only per [docs/wave.md](wave.md); 🔒 marks every place a secret
+(the `S…` secret key or the wallet password) may exist.
+
+```mermaid
+flowchart TD
+  subgraph APP["app/ · Next.js routes, page shells"]
+    routes["/ · /send · /receive · /trustlines · /market<br/>/swap · /streams · /contracts · /anchors"]
+    setup["/create · /unlock<br/>🔒 React state: secret key + password on /create,<br/>password on /unlock, until finalizeWallet / unlock"]
+    status["/status"]
+  end
+
+  subgraph CMP["components/"]
+    feature["feature components<br/>SendForm · BalanceList · HistoryList · TrustlineManager<br/>OrderbookViewer · SwapQuoteExplorer · StreamViewer<br/>ContractInvokeForm · AnchorFlow · AddressBook · Header"]
+    prims["ui/ primitives<br/>Button · Card · Input · Badge · Dialog<br/>blush tokens only"]
+    gate["WalletGate"]
+    provider["WalletProvider · useWallet<br/>public key, lock state, balances,<br/>signAndSubmit"]
+  end
+
+  subgraph WAL["lib/wallet/ · the only home of key material"]
+    facade["wallet.ts<br/>create · import · unlock · logout"]
+    session["session.ts<br/>🔒 decrypted Keypair in module memory,<br/>only while unlocked"]
+    keystore["keystore.ts<br/>PBKDF2-SHA256 + AES-GCM"]
+    storage["storage.ts<br/>encrypted blob read/write"]
+  end
+
+  subgraph STL["lib/stellar/ · UI-free Stellar logic"]
+    builders["payments.ts · trustlines.ts<br/>unsigned tx builders, submit, history"]
+    reads["account · reserves · orderbook · paths<br/>asset-search · trustline-limits · streampay"]
+    pure["config · validation · rational · retry<br/>federation · friendbot"]
+    client["client.ts<br/>Horizon server + timeouts"]
+  end
+
+  subgraph LIB["other lib/ · UI-free"]
+    soroban["soroban/<br/>args · rpc · recent"]
+    sep24["anchors/sep24.ts<br/>SEP-24 interactive flow"]
+    anchorAuth["anchors/auth.ts<br/>SEP-10 challenge"]
+    misc["errors · env · theme · contacts<br/>history/ · account-summary"]
+    bills["bills/<br/>planned, README only"]
+  end
+
+  horizon[("Horizon")]
+  ls[("localStorage")]
+  ext[("Soroban RPC · anchor APIs<br/>federation + stellar.toml · Friendbot")]
+
+  routes --> feature
+  routes --> soroban
+  routes --> provider
+  setup --> provider
+  setup -->|public API| facade
+  setup -.->|constants + error classes, allowlisted| keystore
+  setup -.-> session
+  setup -.-> storage
+  status --> provider
+  status --> client
+  status -.->|"GET / health ping, no account data"| horizon
+  gate --> provider
+
+  feature --> prims
+  feature -->|useWallet| provider
+  feature --> builders
+  feature --> reads
+  feature --> pure
+  feature -->|refresh-interval constants| client
+  feature --> soroban
+  feature --> sep24
+  feature --> misc
+
+  provider -->|"lock state, signTransactionXdr"| session
+  provider -->|"walletStored, logoutWallet"| facade
+  provider --> reads
+  provider -->|submitSignedTransaction| builders
+
+  facade --> keystore
+  facade --> storage
+  facade --> session
+  session -->|network passphrase| pure
+  storage -->|"🔒 AES-GCM ciphertext only (nyx.keystore.v1)"| ls
+
+  builders --> client
+  reads --> client
+  client -->|"public keys, queries, signed XDR; never secrets"| horizon
+  reads -.->|"asset-search: GET /assets"| horizon
+  reads -->|"streampay: read-only simulation"| ext
+  pure -->|"federation lookups, Friendbot funding"| ext
+
+  sep24 --> anchorAuth
+  anchorAuth -->|"signs challenge via signTransactionXdr"| session
+  sep24 -->|"JWT-authenticated SEP-24 calls"| ext
+  anchorAuth -->|"challenge + signed challenge XDR"| ext
+  soroban -->|read-only simulation| ext
+  soroban -->|withTimeout| client
+
+  misc -->|"contacts: addresses, no secrets"| ls
+  soroban -->|recent contract calls| ls
+  sep24 -->|"pending SEP-24 records, no secrets"| ls
+  bills -.->|"planned: compiles to SendParams"| builders
+
+  classDef maint stroke-width:3px,stroke-dasharray:6 3
+  class keystore,session,facade,storage,builders,provider,anchorAuth maint
+```
+
+**Where secrets exist (verified against the code):**
+
+- **At rest:** only as the AES-GCM ciphertext of the encrypted keystore blob
+  (`keystore.ts` derives the key with PBKDF2-SHA256), written to localStorage
+  under `nyx.keystore.v1` by `storage.ts`. The blob's `publicKey` is stored in
+  the clear; it is not secret.
+- **In memory, plaintext:** the decrypted `Keypair` in `session.ts` module
+  memory, only while unlocked; it is dropped on lock, on the 5-minute
+  inactivity timeout, and on tab close. During setup, plaintext also sits briefly
+  in route state: `/create` holds the new or imported secret key (shown once
+  for backup) and the password until `finalizeWallet` encrypts it; `/unlock`
+  holds only the password until `unlockWithPassword` decrypts. Neither screen
+  persists them.
+- **Never sent to Horizon:** Horizon (and Soroban RPC, anchors, Friendbot,
+  federation servers) only ever receive public keys, queries, and
+  **signed** transaction XDR. Signing happens in `session.signTransactionXdr`;
+  nothing else reads the key.
+
+**Maintainer-only modules** (thick dashed border). Named explicitly in
+docs/wave.md: `keystore.ts`, `session.ts`, and the transaction builders in
+`payments.ts` / `trustlines.ts`. Covered by its "anything that touches secret
+key material, password derivation, or signing" clause: `wallet.ts` (handles
+the plaintext key during create/import/unlock), `storage.ts` (the encrypted
+key blob), `WalletProvider`'s `signAndSubmit`, and `lib/anchors/auth.ts`
+(SEP-10 signing). Build/deploy configuration and the CSP (`next.config.mjs`,
+`netlify.toml`) are maintainer-only too but sit outside this diagram.
+
+Edges from routes to `ui/` primitives and `lib/errors.ts` are left out for
+legibility; both are imported almost everywhere.
+
+**Known exception to "UI never talks to Horizon directly":** `/status` sends
+an unauthenticated `GET /` health ping to the configured Horizon URL with
+`fetch` (wrapped in `client.ts`'s `withTimeout`). It carries no account data.
+
+## Module boundaries
+
+These rules are enforced by
+[`tests/module-boundaries.test.ts`](../tests/module-boundaries.test.ts), which
+runs with `npm test` and needs no extra dependency. It scans every import,
+re-export, dynamic `import()`, and `require()` in `app/`, `components/`,
+`lib/`, and `tests/`; import-like text inside comments or strings is ignored.
+
+| Rule id                   | Applies to                          | Forbids                                                                                                                         | Type-only imports |
+| ------------------------- | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- | ----------------- |
+| `lib-ui-free`             | all of `lib/`                       | `react`, `react-dom`, `next`, `qrcode.react` (and subpaths), anything in `app/` or `components/`, `.css`                        | also forbidden    |
+| `stellar-no-wallet`       | `lib/stellar/`                      | anything in `lib/wallet/`: builders return **unsigned** transactions                                                            | allowed           |
+| `wallet-internals`        | everything outside `lib/wallet/`    | `lib/wallet/keystore`, `lib/wallet/session`, `lib/wallet/storage`; use `wallet.ts` or `useWallet()`                             | allowed           |
+| `components-via-provider` | `components/` except WalletProvider | anything in `lib/wallet/`, including `wallet.ts`; go through `useWallet()`                                                      | allowed           |
+| `ui-no-network-sdk`       | `app/`, `components/`               | runtime `@stellar/stellar-sdk`; the `horizon` server instance from `lib/stellar/client`                                         | allowed           |
+| `tokens-only-styling`     | `app/`, `components/`               | hex / `rgb()` / `hsl()` color literals, Tailwind default-palette classes (`text-red-500`), any stylesheet but `app/globals.css` | n/a               |
+
+Every rule that covers `lib/` already covers the phase-2/3 directories,
+`lib/anchors/` (partly built) and `lib/bills/` (README placeholder); new files
+there are checked the day they land.
+
+**Type-only imports.** `import type { X } from "…"`, and braces in which every
+specifier is `type X`, are erased at compile time and carry no runtime code.
+Rules that guard runtime reach (key material, the Stellar SDK in UI) ignore
+them; `lib-ui-free` does not, because `lib/` must not depend on React even for
+types. A mixed import (`import { type A, b }`) counts as a value import.
+
+Allowed:
+
+```tsx
+// components/SendForm.tsx: Stellar logic from lib/stellar, wallet via the provider
+import { buildSendTransaction } from "../lib/stellar/payments";
+import { useWallet } from "./WalletProvider";
+
+// components/WalletProvider.tsx: type-only SDK import is erased at build time
+import type { Transaction } from "@stellar/stellar-sdk";
+
+// app/create/page.tsx: routes use the wallet.ts facade
+import { createWallet, finalizeWallet } from "../../lib/wallet/wallet";
+
+// components/ReceiveCard.tsx: colors for non-CSS contexts come from lib/theme.ts
+import { BRAND_ROSE } from "../lib/theme";
+```
+
+Forbidden:
+
+```tsx
+// components/Header.tsx: components never touch session/keystore internals
+import { unlockSession } from "../lib/wallet/session"; // wallet-internals, components-via-provider
+
+// lib/stellar/paths.ts: lib/ stays UI-free, even for types
+import type { ReactNode } from "react"; // lib-ui-free
+
+// lib/stellar/payments.ts: builders do not sign
+import { signTransactionXdr } from "../wallet/session"; // stellar-no-wallet
+
+// components/SendForm.tsx: no SDK or Horizon in the UI
+import { TransactionBuilder } from "@stellar/stellar-sdk"; // ui-no-network-sdk
+
+// components/Badge.tsx: tokens only
+<span className="bg-[#ff0000] text-red-500" />; // tokens-only-styling
+```
+
+**Allowlist.** Legitimate exceptions live in `ALLOWLIST` in the test, each
+with a reason and, where possible, the exact symbols permitted; an entry that
+no longer matches anything fails the suite, and so does a new symbol imported
+through an allowlisted pair. Today it holds:
+
+- **Seams:** `WalletProvider` → `session.ts` (the one UI-to-session seam) and
+  `lib/anchors/auth.ts` → `session.signTransactionXdr` (SEP-10 signing).
+- **Tests of the modules themselves:** `tests/keystore.test.ts`,
+  `tests/session.test.ts`, `tests/storage.test.ts`.
+- **Pre-existing, not refactored:** `/create` imports `MIN_PASSWORD_LENGTH`
+  from `keystore.ts`; `/unlock` imports `INACTIVITY_TIMEOUT_MS` from
+  `session.ts`, `KeystoreCorruptedError` from `storage.ts`, and
+  `WalletPasswordError` from `keystore.ts`. All are non-secret constants or
+  error classes; a maintainer can re-export them from `wallet.ts` and drop the
+  entries.
+
+To add an entry, explain in the PR why the import cannot go through the
+public seam. Changing the rules themselves is maintainer work.
+
+Not covered by the check: named CSS colors (`color: "red"`), non-import
+runtime calls such as `/status`'s `fetch`, and `e2e/`.
 
 ## Data flow (send, as the representative case)
 
@@ -91,13 +319,45 @@ and [docs/wave.md](wave.md)):
 7. The dashboard refreshes (rate-limited to ≥10s between polls) and the
    history list re-fetches the first page.
 
-## Privacy design
+## Send flow state machine and resumable drafts
 
-[privacy.md](privacy.md) maps every outbound request and its observers
-(Horizon, hosting, federation domains, anchors, Soroban RPC), separates
-locked/unlocked/background-tab states, evaluates minimisation options and
-their limits, and lists a prioritised maintainer backlog. It is design-only;
-network-send behaviour is unchanged.
+`components/SendForm.tsx` models sending as an explicit guarded state machine
+defined in `lib/stellar/draft.ts`. Restoring a draft from `localStorage`
+(`nyx.send_draft.v1`) always enters `editing` — never `reviewing` or
+`submitting` — and re-runs validation and read-only account/asset checks before
+review becomes reachable.
+
+```mermaid
+stateDiagram-v2
+  [*] --> editing : mount / restore draft
+  editing --> reviewing : ENTER_REVIEW [valid fields + trustline + destination]
+  reviewing --> editing : BACK_TO_EDIT / EDIT / VALIDATION_FAILED / DISCARD_DRAFT
+  reviewing --> submitting : START_SUBMIT [unlocked + validated]
+  submitting --> confirmed : SUBMIT_SUCCEEDED [clear draft]
+  submitting --> failed : SUBMIT_FAILED
+  failed --> reviewing : RETRY_REVIEW
+  failed --> editing : BACK_TO_EDIT / EDIT / DISCARD_DRAFT
+  confirmed --> editing : RESET
+```
+
+| From         | Event                                                           | Guard                     | To           | Notes                                                                 |
+| ------------ | --------------------------------------------------------------- | ------------------------- | ------------ | --------------------------------------------------------------------- |
+| `editing`    | `RESTORE_DRAFT` / `EDIT` / `DISCARD_DRAFT` / `RESET`            | —                         | `editing`    | Non-secret draft fields only                                          |
+| `editing`    | `ENTER_REVIEW`                                                  | `canEnterReview === true` | `reviewing`  | Requires passing field, trustline, federation, and destination checks |
+| `reviewing`  | `BACK_TO_EDIT` / `EDIT` / `VALIDATION_FAILED` / `DISCARD_DRAFT` | —                         | `editing`    | Nothing signed yet                                                    |
+| `reviewing`  | `START_SUBMIT`                                                  | `canSubmit === true`      | `submitting` | Single-flight submit guard; blocks duplicate clicks                   |
+| `submitting` | `SUBMIT_SUCCEEDED`                                              | —                         | `confirmed`  | Clears persisted draft immediately                                    |
+| `submitting` | `SUBMIT_FAILED`                                                 | —                         | `failed`     | Preserves review context with plain-language error                    |
+| `failed`     | `RETRY_REVIEW`                                                  | —                         | `reviewing`  | Re-checks validity before any retry submit                            |
+| `failed`     | `BACK_TO_EDIT` / `EDIT` / `DISCARD_DRAFT`                       | —                         | `editing`    | User edits or discards                                                |
+| `confirmed`  | `RESET`                                                         | —                         | `editing`    | Starts fresh with empty fields                                        |
+
+Persistence invariants:
+
+- Only non-secret fields (`version`, `network`, `account`, `destination`, `assetCode`, optional `assetIssuer`, decimal-string `amount`, `memoType: "none" | "text"`, `memoValue`, `updatedAt`, `revision`, `tabId`) are written. Secret keys, passwords, seeds, session material, signed XDR, and built transactions are rejected and never written.
+- Unsupported memo types (`hash`, `return`, `id`) are rejected from persistence rather than silently coerced.
+- Drafts expire after 30 minutes (`SEND_DRAFT_MAX_AGE_MS`), or after 2 minutes (`SEND_DRAFT_LOCK_GRACE_MS`) when the wallet stays locked (`nyx.wallet_locked_at.v1`), and are cleared immediately on success, explicit discard, network mismatch, account mismatch, or logout.
+- Concurrent tabs editing the same draft follow explicit last-writer-wins synchronization via the `storage` event, forcing return to `editing`, revalidation, and a visible notice.
 
 ## Key invariants
 
@@ -544,3 +804,77 @@ never reach the screen. Non-lifecycle errors return `null` and callers
 fall back to `friendlyErrorMessage()` (`lib/errors.ts`). Send,
 Trustlines, and History surfaces all route through this mapping;
 submission/retry behaviour itself is unchanged.
+## ADR — Portfolio valuation uses Horizon DEX mid-price (testnet, indicative only)
+
+- **Status:** accepted (issue #47)
+- **Date:** 2026-12-17
+
+### Context
+
+Users hold XLM and issued assets but see no aggregate sense of value. A
+valuation is display-only, yet it can mislead if it uses floating point,
+hides stale prices, or treats an asset with no trustworthy market as zero.
+Nyx is testnet-only until `lib/wallet/` gets a professional review, so any
+fiat price from an external API would look authoritative while describing
+real markets that testnet balances cannot realise.
+
+### Decision
+
+**Source:** Horizon DEX orderbook mid-price on the configured network,
+quoted in native XLM by default. The production transport
+(`createHorizonOrderbookTransport` in `lib/stellar/valuation.ts`) reads
+`/order_book` for each asset against the quote asset, takes the best bid and
+ask (`price_r` exact rationals), and computes the mid-price with exact BigInt
+rational arithmetic. Native XLM is quoted as 1. No external price API is
+contacted.
+
+**Why not an external API:** it adds a new third party that sees every asset
+the user holds (and their IP/timing) while CSP `connect-src` already permits
+HTTPS. It also imports a trust assumption (price accuracy, uptime, terms)
+that has not been reviewed for a wallet. Horizon is already trusted for
+account reads, so the orderbook adds no new observer.
+
+**Trust assumptions:** Horizon can lie about the order book or return
+manipulated trades. Testnet books are thin and illiquid: one small order can
+move the mid-price arbitrarily. That is why values are labelled
+**indicative**, never "balance" or "worth"; the UI states the source, as-of
+time, and testnet caveat. The mid-price is a display convention, not a
+valuation safe for trading or tax decisions.
+
+**Math and rounding:** prices are decimal strings (plain or exponent
+notation) parsed into reduced BigInt rationals; zero, negative, malformed,
+and out-of-range values are rejected and the asset is treated as unpriced.
+Balances are converted to stroops (`BigInt`), multiplied by the rational, and
+rounded **half-up** to a fixed display precision (default 2 decimals; the UI
+uses 7 for XLM). Each asset row is rounded first and the total is the exact
+sum of the rounded rows, so the displayed total always equals the sum of the
+displayed rows — no off-by-one-cent discrepancy. Formatting uses pure
+BigInt/string grouping with fixed currency symbols/codes, never a float or
+`Intl` currency conversion of stroop values.
+
+**Unpriced and stale states:** an asset with no quote, an invalid quote, or
+an empty order book is listed as **Unpriced** and excluded from the total;
+the total is labelled **Partial total** and names the excluded assets. It is
+never valued at zero silently. On a failed refresh the last successful
+snapshot is kept with a **Stale** badge and error text; past the staleness
+window (`60s`) a snapshot is stale even without a failure. Refreshes are
+rate-limited (`30s` minimum), pause while the page is hidden, and a network
+switch (`ValuationStore.setNetwork`) clears the previous network's prices and
+discards in-flight old-network replies.
+
+**Why mainnet pricing is deferred:** testnet mid-prices demonstrate the
+pipeline honestly. Mainnet valuation needs a reviewed price source with
+liquidity/decimals/manipulation analysis, fiat currency policy, and a
+privacy review of any external API. Until then mainnet builds show an
+explicit "valuation is testnet-only" state rather than invented numbers.
+
+### Consequences
+
+- Users get a live, honest, exact-arithmetic valuation on testnet with no
+  new third party or CSP change.
+- Illiquid or unlisted testnet assets show as unpriced instead of fake zeros;
+  partial totals are visibly partial.
+- The price source is injectable (`PriceTransport`), so a maintainer can add
+  a reviewed source for mainnet without touching the valuation math or UI.
+- Display precision and the sum-of-rounded-rows rule are pinned by
+  `tests/valuation.test.ts`.

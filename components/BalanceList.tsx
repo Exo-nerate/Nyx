@@ -4,8 +4,10 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import { Card, CardTitle } from "./ui/Card";
 import { Badge } from "./ui/Badge";
+import { Button } from "./ui/Button";
 import { ExternalLink } from "./ui/ExternalLink";
 import { AssetDetail } from "./AssetDetail";
+import { HideZeroToggle, PinToggle } from "./AssetPreferenceControls";
 import { useWallet } from "./WalletProvider";
 import {
   compareAmounts,
@@ -14,6 +16,9 @@ import {
 } from "../lib/stellar/validation";
 import { friendbotAccountUrl, stellarConfig } from "../lib/stellar/config";
 import type { Balance } from "../lib/stellar/account";
+import { useConnectivity } from "./ConnectivityProvider";
+import { applyHideZero, assetKeyOf, orderBalances } from "../lib/assets/preferences";
+import { useAssetPreferences } from "./useAssetPreferences";
 import { MIN_REFRESH_INTERVAL_MS } from "../lib/stellar/client";
 import {
   confirmFriendbotFunding,
@@ -28,6 +33,16 @@ import {
   loadAssetMetadata,
   type AssetMetadata,
 } from "../lib/stellar/asset-metadata";
+import {
+  assetKey,
+  createHorizonOrderbookTransport,
+  DEFAULT_STALE_AFTER_MS,
+  formatDisplayValue,
+  MIN_PRICE_REFRESH_INTERVAL_MS,
+  ValuationStore,
+  valuatePortfolio,
+  type ValuationView,
+} from "../lib/stellar/valuation";
 
 type FundingState = "idle" | "requesting" | "confirming" | "funded" | "failed";
 
@@ -106,19 +121,19 @@ function AssetMetadataDetails({
         />
       )}
       <div className="min-w-0">
-        {metadata.name && <p className="text-xs font-medium text-ink">{metadata.name}</p>}
+        {metadata.name && <p className="text-xs font-medium text-ink dark:text-ink-dark">{metadata.name}</p>}
         {metadata.description && (
-          <p className="text-xs text-dim">{metadata.description}</p>
+          <p className="text-xs text-dim dark:text-dim-dark">{metadata.description}</p>
         )}
         {(metadata.organizationName || metadata.organizationDescription) && (
-          <p className="text-xs text-dim">
+          <p className="text-xs text-dim dark:text-dim-dark">
             Organisation:{" "}
             {[metadata.organizationName, metadata.organizationDescription]
               .filter(Boolean)
               .join(" — ")}
           </p>
         )}
-        <p className="text-xs text-dim">
+        <p className="text-xs text-dim dark:text-dim-dark">
           Issuer-declared via {metadata.homeDomain} — unverified
           {metadata.stale ? " · cached copy, refresh failed (stale)" : ""}
         </p>
@@ -147,7 +162,21 @@ export function BalanceList({
     refresh,
     walletStatus,
     watcherNotice,
+    fetchedAt,
   } = useWallet();
+  const { prefs, togglePin, setHideZero } = useAssetPreferences(publicKey);
+  const { snapshot, checkNow } = useConnectivity();
+  const staleLabel = fetchedAt
+    ? `Balances shown were last updated at ${new Date(fetchedAt).toLocaleTimeString()}.`
+    : "Balances may be out of date.";
+  const connectivityBlocked =
+    snapshot.state === "offline" ||
+    (snapshot.state === "degraded" && snapshot.reason !== "slow");
+  const showStale = status === "error" || connectivityBlocked;
+  const retry = () => {
+    if (snapshot.state !== "online") checkNow();
+    void refresh();
+  };
   const [funding, setFunding] = useState<FundingState>("idle");
   const [message, setMessage] = useState<string | null>(null);
   // Merged-while-viewing: Horizon 404 alone cannot distinguish a merge
@@ -155,6 +184,23 @@ export function BalanceList({
   // that the account was funded. Reset on lock below.
   const [wasFunded, setWasFunded] = useState(false);
   const [selectedAsset, setSelectedAsset] = useState<Balance | null>(null);
+  const [valuationView, setValuationView] = useState<ValuationView | null>(null);
+  const assetSignatureRef = useRef("");
+  const valuationEnabled = stellarConfig.name === "testnet";
+  const valuationCurrency = "XLM";
+  const valuationPrecision = 7;
+  const valuationStore = useMemo(
+    () =>
+      new ValuationStore({
+        transport: createHorizonOrderbookTransport({
+          horizonUrl: stellarConfig.horizonUrl,
+        }),
+        network: stellarConfig.name,
+        refreshIntervalMs: MIN_PRICE_REFRESH_INTERVAL_MS,
+        staleAfterMs: DEFAULT_STALE_AFTER_MS,
+      }),
+    []
+  );
   const aliveRef = useRef(true);
   const busyRef = useRef(false);
   const runRef = useRef(0);
@@ -320,8 +366,11 @@ export function BalanceList({
     return (
       <Card>
         <CardTitle>Balance</CardTitle>
-        <p className="text-sm font-medium text-ink">{lifecycle.headline}</p>
-        <p className="mt-1 text-sm text-dim" role={merged ? "alert" : "status"}>
+        {watcherNotice && (
+          <p className="mb-2 text-xs text-dim dark:text-dim-dark" role="status">{watcherNotice}</p>
+        )}
+        <p className="text-sm font-medium text-ink dark:text-ink-dark">{lifecycle.headline}</p>
+        <p className="mt-1 text-sm text-dim dark:text-dim-dark" role={merged ? "alert" : "status"}>
           {lifecycle.description}
         </p>
         {friendbotAccountUrl(publicKey) && (
@@ -332,16 +381,16 @@ export function BalanceList({
             Fund this account with Friendbot →
           </ExternalLink>
         )}
-        <p className="mt-2 text-sm text-dim">{lifecycle.action}</p>
+        <p className="mt-2 text-sm text-dim dark:text-dim-dark">{lifecycle.action}</p>
         {lifecycle.minimumStartingBalance && (
-          <p className="mt-2 text-xs text-dim">
+          <p className="mt-2 text-xs text-dim dark:text-dim-dark">
             Minimum starting balance: {lifecycle.minimumStartingBalance} XLM (2 ×{" "}
             {lifecycle.baseReserve} XLM base reserve
             {lifecycle.estimatedReserve ? ", estimated" : ""}).
           </p>
         )}
-        <p className="mt-3 break-all font-mono text-xs text-ink">{publicKey}</p>
-        <p className="mt-1 text-xs text-dim">
+        <p className="mt-3 break-all font-mono text-xs text-ink dark:text-ink-dark">{publicKey}</p>
+        <p className="mt-1 text-xs text-dim dark:text-dim-dark">
           This public address is safe to share; the QR code for it is on the Receive
           screen. Never share your secret key or seed phrase.
         </p>
@@ -374,7 +423,7 @@ export function BalanceList({
           )}
         </div>
         {stellarConfig.friendbotUrl && (
-          <p className="mt-2 text-xs text-dim">
+          <p className="mt-2 text-xs text-dim dark:text-dim-dark">
             Friendbot is testnet-only play money with no real value. It never appears on
             mainnet.
             {merged
@@ -383,7 +432,7 @@ export function BalanceList({
           </p>
         )}
         {message && (
-          <p className="mt-2 text-sm text-dim" role="status">
+          <p className="mt-2 text-sm text-dim dark:text-dim-dark" role="status">
             {message}
           </p>
         )}
@@ -392,170 +441,209 @@ export function BalanceList({
   }
 
   const breakdown = reserve?.breakdown;
+  const { visible, hiddenCount } = applyHideZero(
+    orderBalances(balances, prefs.pinned),
+    prefs
+  );
   return (
+    <>
     <Card>
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
         <CardTitle>Balance</CardTitle>
+        {watcherNotice && (
+          <p className="mb-2 text-xs text-dim dark:text-dim-dark" role="status">{watcherNotice}</p>
+        )}
         {status === "loading" && balances.length > 0 && (
-          <span role="status" aria-live="polite" className="text-xs text-dim">
+          <span role="status" aria-live="polite" className="text-xs text-dim dark:text-dim-dark">
             Refreshing…
           </span>
         )}
       </div>
-      {status === "error" && error && (
-        <p className="mb-3 text-sm text-danger" role="alert">
-          Could not load balances: {error}
+      {showStale && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="mb-3 rounded-xl border border-danger/30 bg-danger/5 px-3 py-2 text-sm text-danger"
+        >
+          <p>
+            {status === "error"
+              ? `Could not refresh balances. ${staleLabel}`
+              : `You are offline or Stellar is unreachable. ${staleLabel}`}
+          </p>
+          <div className="mt-2">
+            <Button variant="secondary" onClick={retry} disabled={status === "loading"}>
+              Retry
+            </Button>
+          </div>
+        </div>
+      )}
+      {!showStale && snapshot.state === "degraded" && snapshot.reason === "slow" && (
+        <p role="status" aria-live="polite" className="mb-3 text-sm text-dim">
+          Your connection to Stellar is slow. Balances may take longer to refresh.
         </p>
       )}
       {(lifecycle.state === "funded-below-reserve" || lifecycle.exactlyAtReserve) &&
         status !== "error" && (
           <div
-            className="mb-3 rounded-xl border border-blush-200 bg-blush-50 px-3 py-2"
+            className="mb-3 rounded-xl border border-blush-200 bg-blush-50 dark:border-blush-800 dark:bg-blush-900 px-3 py-2"
             role={lifecycle.state === "funded-below-reserve" ? "alert" : "status"}
           >
-            <p className="text-sm font-medium text-ink">{lifecycle.headline}</p>
-            <p className="mt-1 text-sm text-dim">{lifecycle.description}</p>
-            <p className="mt-1 text-sm text-dim">{lifecycle.action}</p>
+            <p className="text-sm font-medium text-ink dark:text-ink-dark">{lifecycle.headline}</p>
+            <p className="mt-1 text-sm text-dim dark:text-dim-dark">{lifecycle.description}</p>
+            <p className="mt-1 text-sm text-dim dark:text-dim-dark">{lifecycle.action}</p>
           </div>
         )}
       {status === "loading" && balances.length === 0 ? (
-        <p className="text-sm text-dim" role="status">
+        <p className="text-sm text-dim dark:text-dim-dark" role="status">
           Loading balances…
         </p>
       ) : balances.length === 0 && status !== "error" ? (
-        <p className="text-sm text-dim">No assets yet.</p>
+        <p className="text-sm text-dim dark:text-dim-dark">No assets yet.</p>
       ) : (
-        <ul className="divide-y divide-blush-200">
-          {balances.map((b) => {
-            const isXlm = b.assetCode === "native";
-            const available = b.available ?? b.total;
-            const availablePositive = compareAmounts(available, "0") > 0;
-            const assetBreakdown = breakdown?.assets.find(
-              (a) =>
-                a.assetCode === b.assetCode &&
-                (a.assetIssuer ?? undefined) === b.assetIssuer
-            );
-            return (
-              <li key={`${b.assetCode}-${b.assetIssuer ?? "xlm"}`} className="py-3">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <span className="text-sm font-medium text-ink">
-                      {isXlm ? "XLM" : b.assetCode}
-                    </span>
-                    {!isXlm && (
-                      <Badge tone="neutral">{b.assetIssuer?.slice(0, 8)}…</Badge>
-                    )}
-                  </div>
-                  <div className="min-w-0 text-right">
-                    <p
-                      className={`text-sm font-medium ${availablePositive ? "text-ink" : "text-dim"}`}
+        <>
+          <HideZeroToggle
+            hideZero={prefs.hideZero}
+            hiddenCount={hiddenCount}
+            onChange={setHideZero}
+          />
+          <ul className="divide-y divide-blush-200 dark:divide-blush-800">
+            {visible.map((b) => {
+              const isXlm = b.assetCode === "native";
+              const available = b.available ?? b.total;
+              const availablePositive = compareAmounts(available, "0") > 0;
+              const assetBreakdown = breakdown?.assets.find(
+                (a) =>
+                  a.assetCode === b.assetCode &&
+                  (a.assetIssuer ?? undefined) === b.assetIssuer
+              );
+              return (
+                <li key={`${b.assetCode}-${b.assetIssuer ?? "xlm"}`} className="py-3">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-medium text-ink dark:text-ink-dark">
+                        {isXlm ? "XLM" : b.assetCode}
+                      </span>
+                      {!isXlm && (
+                        <Badge tone="neutral">{b.assetIssuer?.slice(0, 8)}…</Badge>
+                      )}
+                      <PinToggle
+                        code={isXlm ? "XLM" : b.assetCode}
+                        issuer={isXlm ? undefined : b.assetIssuer}
+                        pinned={prefs.pinned.includes(assetKeyOf(b))}
+                        onToggle={() => togglePin(assetKeyOf(b))}
+                      />
+                    </div>
+                    <div className="min-w-0 text-right">
+                      <p
+                        className={`text-sm font-medium ${availablePositive ? "text-ink dark:text-ink-dark" : "text-dim dark:text-dim-dark"}`}
+                      >
+                        {available} {isXlm ? "XLM" : b.assetCode} available
+                      </p>
+                      <p className="text-xs text-dim dark:text-dim-dark">of {b.total} total</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedAsset(b)}
+                      className="inline-flex min-h-[var(--nyx-control-min-height)] items-center text-xs font-medium text-blush-600 hover:text-blush-700"
+                      aria-label={`View ${isXlm ? "XLM" : b.assetCode} asset details`}
                     >
-                      {available} {isXlm ? "XLM" : b.assetCode} available
-                    </p>
-                    <p className="text-xs text-dim">of {b.total} total</p>
+                      Details
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedAsset(b)}
-                    className="inline-flex min-h-[var(--nyx-control-min-height)] items-center text-xs font-medium text-blush-600 hover:text-blush-700"
-                    aria-label={`View ${isXlm ? "XLM" : b.assetCode} asset details`}
-                  >
-                    Details
-                  </button>
-                </div>
-                {!isXlm && (
-                  <AssetMetadataDetails
-                    code={b.assetCode}
-                    metadata={
-                      b.assetIssuer
-                        ? assetMetadata.get(assetMetadataKey(b.assetCode, b.assetIssuer))
-                        : undefined
-                    }
-                  />
-                )}
-                {assetBreakdown && (
-                  <details className="mt-1">
-                    <summary className="cursor-pointer py-1 text-xs font-medium text-blush-700 underline underline-offset-2">
-                      Why isn&apos;t it all available?
-                    </summary>
-                    <dl className="mt-2 space-y-1 text-xs text-dim">
-                      <div className="flex justify-between">
-                        <dt>Total</dt>
-                        <dd>{assetBreakdown.total}</dd>
-                      </div>
-                      {isXlm && breakdown && (
-                        <>
-                          <div className="flex justify-between">
-                            <dt>
-                              Account reserve (2 × {breakdown.baseReserve} XLM
-                              {breakdown.estimated ? ", estimated" : ""})
-                            </dt>
-                            <dd>−{stroopsToAmount(breakdown.accountComponentStroops)}</dd>
-                          </div>
-                          <div className="flex justify-between">
-                            <dt>
-                              Sub-entry reserves ({breakdown.subentryCount}:{" "}
-                              {breakdown.composition.trustlines} trustlines
-                              {breakdown.composition.poolShareTrustlines > 0
-                                ? `, ${breakdown.composition.poolShareTrustlines} pool-share`
-                                : ""}
-                              {breakdown.composition.offers !== null
-                                ? `, ${breakdown.composition.offers} offers`
-                                : ""}
-                              {breakdown.composition.extraSigners > 0
-                                ? `, ${breakdown.composition.extraSigners} extra signers`
-                                : ""}
-                              {breakdown.composition.dataEntries > 0
-                                ? `, ${breakdown.composition.dataEntries} data entries`
-                                : ""}
-                              )
-                            </dt>
-                            <dd>
-                              −{stroopsToAmount(breakdown.subentryComponentStroops)}
-                            </dd>
-                          </div>
-                          {breakdown.hasSponsorship && (
+                  {!isXlm && (
+                    <AssetMetadataDetails
+                      code={b.assetCode}
+                      metadata={
+                        b.assetIssuer
+                          ? assetMetadata.get(assetMetadataKey(b.assetCode, b.assetIssuer))
+                          : undefined
+                      }
+                    />
+                  )}
+                  {assetBreakdown && (
+                    <details className="mt-1">
+                      <summary className="cursor-pointer py-1 text-xs font-medium text-blush-700 underline underline-offset-2">
+                        Why isn&apos;t it all available?
+                      </summary>
+                      <dl className="mt-2 space-y-1 text-xs text-dim dark:text-dim-dark">
+                        <div className="flex justify-between">
+                          <dt>Total</dt>
+                          <dd>{assetBreakdown.total}</dd>
+                        </div>
+                        {isXlm && breakdown && (
+                          <>
                             <div className="flex justify-between">
                               <dt>
-                                Sponsorship ({breakdown.numSponsoring} sponsoring,{" "}
-                                {breakdown.numSponsored} sponsored)
+                                Account reserve (2 × {breakdown.baseReserve} XLM
+                                {breakdown.estimated ? ", estimated" : ""})
                               </dt>
-                              <dd>included above</dd>
+                              <dd>−{stroopsToAmount(breakdown.accountComponentStroops)}</dd>
                             </div>
-                          )}
-                        </>
-                      )}
-                      <div className="flex justify-between">
-                        <dt>Committed to open offers (selling liabilities)</dt>
-                        <dd>−{assetBreakdown.sellingLiabilities}</dd>
-                      </div>
-                      <div className="flex justify-between font-medium text-ink">
-                        <dt>Available to send</dt>
-                        <dd>{assetBreakdown.available}</dd>
-                      </div>
-                      {assetBreakdown.shortfallStroops > 0n && (
-                        <p className="text-danger" role="alert">
-                          Reserves and offer commitments exceed this balance by{" "}
-                          {assetBreakdown.shortfall}, so nothing is available to send
-                          until offers are cancelled or the account is funded.
-                        </p>
-                      )}
-                      {isXlm && breakdown?.estimated && (
-                        <p>
-                          Estimated: the live base reserve could not be read from Horizon,
-                          so {breakdown.baseReserve} XLM per entry is assumed.
-                        </p>
-                      )}
-                    </dl>
-                  </details>
-                )}
-              </li>
-            );
-          })}
-        </ul>
+                            <div className="flex justify-between">
+                              <dt>
+                                Sub-entry reserves ({breakdown.subentryCount}:{" "}
+                                {breakdown.composition.trustlines} trustlines
+                                {breakdown.composition.poolShareTrustlines > 0
+                                  ? `, ${breakdown.composition.poolShareTrustlines} pool-share`
+                                  : ""}
+                                {breakdown.composition.offers !== null
+                                  ? `, ${breakdown.composition.offers} offers`
+                                  : ""}
+                                {breakdown.composition.extraSigners > 0
+                                  ? `, ${breakdown.composition.extraSigners} extra signers`
+                                  : ""}
+                                {breakdown.composition.dataEntries > 0
+                                  ? `, ${breakdown.composition.dataEntries} data entries`
+                                  : ""}
+                                )
+                              </dt>
+                              <dd>
+                                −{stroopsToAmount(breakdown.subentryComponentStroops)}
+                              </dd>
+                            </div>
+                            {breakdown.hasSponsorship && (
+                              <div className="flex justify-between">
+                                <dt>
+                                  Sponsorship ({breakdown.numSponsoring} sponsoring,{" "}
+                                  {breakdown.numSponsored} sponsored)
+                                </dt>
+                                <dd>included above</dd>
+                              </div>
+                            )}
+                          </>
+                        )}
+                        <div className="flex justify-between">
+                          <dt>Committed to open offers (selling liabilities)</dt>
+                          <dd>−{assetBreakdown.sellingLiabilities}</dd>
+                        </div>
+                        <div className="flex justify-between font-medium text-ink dark:text-ink-dark">
+                          <dt>Available to send</dt>
+                          <dd>{assetBreakdown.available}</dd>
+                        </div>
+                        {assetBreakdown.shortfallStroops > 0n && (
+                          <p className="text-danger dark:text-danger-dark" role="alert">
+                            Reserves and offer commitments exceed this balance by{" "}
+                            {assetBreakdown.shortfall}, so nothing is available to send
+                            until offers are cancelled or the account is funded.
+                          </p>
+                        )}
+                        {isXlm && breakdown?.estimated && (
+                          <p>
+                            Estimated: the live base reserve could not be read from Horizon,
+                            so {breakdown.baseReserve} XLM per entry is assumed.
+                          </p>
+                        )}
+                      </dl>
+                    </details>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </>
       )}
       {reserve && (
-        <p className="mt-3 text-xs text-dim">
+        <p className="mt-3 text-xs text-dim dark:text-dim-dark">
           Minimum balance: {reserve.totalReserved} XLM ({reserve.baseReserveXlm} account +{" "}
           {reserve.perEntryReserveXlm} XLM per sub-entry × {reserve.subentryCount}
           {reserve.estimated ? ", estimated" : ""}). Reserved XLM can&apos;t be sent but
@@ -574,5 +662,88 @@ export function BalanceList({
         />
       )}
     </Card>
+      {balances.length > 0 && (
+        <Card>
+          <div className="flex items-center justify-between">
+            <CardTitle>Indicative value</CardTitle>
+            {valuationEnabled && valuationView?.stale && (
+              <Badge tone="danger">Stale</Badge>
+            )}
+          </div>
+          {!valuationEnabled ? (
+            <p className="text-sm text-dim">
+              Valuation is testnet-only for now; mainnet pricing has not been reviewed.
+            </p>
+          ) : (
+            <>
+              <p className="text-xs text-dim">
+                Testnet DEX prices only — thin markets can be manipulated. Indicative, not
+                financial advice.
+              </p>
+              {valuationView?.snapshot ? (
+                <p className="mt-2 text-xs text-dim" role="status">
+                  Source: {valuationView.snapshot.source} · as of{" "}
+                  {new Date(valuationView.snapshot.fetchedAt).toLocaleString()}
+                  {valuationView.stale ? " · stale" : ""}
+                </p>
+              ) : valuationView?.error ? (
+                <p className="mt-2 text-xs text-danger" role="status">
+                  Prices unavailable: {valuationView.error}
+                </p>
+              ) : (
+                <p className="mt-2 text-xs text-dim" role="status">
+                  Loading prices…
+                </p>
+              )}
+              <ul className="mt-3 divide-y divide-blush-200">
+                {portfolio.rows.map((row) => (
+                  <li
+                    key={row.key}
+                    className="flex items-center justify-between py-2 text-sm"
+                  >
+                    <span className="text-ink">
+                      {row.assetCode === "native" ? "XLM" : row.assetCode}
+                    </span>
+                    {row.valueAtomic !== null ? (
+                      <span className="font-medium text-ink">
+                        {formatDisplayValue(row.valueAtomic, {
+                          currency: valuationCurrency,
+                          precision: valuationPrecision,
+                        })}
+                      </span>
+                    ) : (
+                      <Badge tone="neutral">Unpriced</Badge>
+                    )}
+                  </li>
+                ))}
+              </ul>
+              <div className="mt-3 flex items-center justify-between border-t border-blush-200 pt-3 text-sm">
+                <span className="text-ink">
+                  {portfolio.partial ? "Partial total" : "Total"}
+                </span>
+                <span className="font-semibold text-ink">
+                  {portfolio.totalAvailable
+                    ? formatDisplayValue(portfolio.totalAtomic, {
+                        currency: valuationCurrency,
+                        precision: valuationPrecision,
+                      })
+                    : "—"}
+                </span>
+              </div>
+              {portfolio.partial && (
+                <p className="mt-2 text-xs text-dim" role="status">
+                  Excluded (no trustworthy price):{" "}
+                  {portfolio.rows
+                    .filter((row) => row.valueAtomic === null)
+                    .map((row) => (row.assetCode === "native" ? "XLM" : row.assetCode))
+                    .join(", ")}
+                  . Total is partial.
+                </p>
+              )}
+            </>
+          )}
+        </Card>
+      )}
+    </>
   );
 }

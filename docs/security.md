@@ -50,6 +50,18 @@ Nyx writes three keys to `localStorage`. No other module may add a key without u
 - **One-time exposure by design:** the create screen displays the secret key
   exactly once for backup, held only in component state, and requires an
   explicit "I've saved my secret key" confirmation before the password step.
+- **Abandonment guard (create flow):** while the secret key is on screen and
+  not yet confirmed as saved, a `beforeunload` prompt, a same-origin link
+  click check, and a browser-Back confirmation warn that the key will not be
+  shown again. The guard holds no data (it never reads, stores, logs, or
+  puts the secret in the URL) and disarms after confirmation. Browsers may
+  ignore `beforeunload` before any interaction, and some mobile swipe-back
+  gestures bypass page scripts, so it is a safeguard, not a guarantee.
+- **Asset display preferences are non-secret:** pinned assets and the
+  hide-zero toggle are stored in localStorage under
+  `nyx.assetprefs.v1:<network>:<public key>` (public data only), never
+  synced, and fall back to defaults if missing, corrupted, or a different
+  version.
 - No secret keys, passphrases, or tokens belong in `.env` — the only
   required variable (`NEXT_PUBLIC_STELLAR_NETWORK`) is public and inlined
   at build time.
@@ -191,15 +203,35 @@ Mitigations in `lib/stellar/federation.ts` and the send form:
   domains by design). `script-src` remains `'self'`-only; the widened
   connect-src is an exfiltration channel only in a post-XSS world.
 
-## Privacy and network observability
+**11. Secret-key paste into destination field.**
+`classifyDestinationInput` in `validation.ts` runs on every paste and
+change event in the send form's destination field before the value reaches
+state, validation, or review. It detects four problem cases:
 
-The developer-facing privacy design is [privacy.md](privacy.md): it maps every
-outbound request (including what Horizon, the hosting provider, federation
-lookups, anchors, and Soroban RPC learn), covers locked/unlocked/background
-states, evaluates minimisation options with their limits, and holds the
-draft user-facing disclosure and prioritised maintainer backlog. It is a
-design document; no network-send or keystore/session behaviour changed with
-it.
+- **Secret seed (S…, 56 chars):** the field is cleared immediately, the value
+  is never stored in React state, never echoed in the UI, never logged, and
+  never sent anywhere. The only output is a fixed warning: _"That looks like
+  a secret key — never share it. If you pasted it anywhere public, move your
+  funds to a new wallet immediately."_ The classifier flags on structural
+  shape (S + 56 chars) rather than requiring a valid checksum, so a
+  corrupted or partial secret paste is still caught.
+- **Muxed address (M…):** cleared with a specific "unsupported" message
+  telling the user to ask for the base G… address. This prevents silent
+  fund loss from truncation, consistent with the federation resolver's own
+  muxed-rejection policy (threat **10**).
+- **Internal whitespace / control characters:** cleared with a prompt to
+  re-paste the unbroken address. Outer whitespace is silently trimmed so a
+  valid address with a trailing newline from a chat app works without user
+  action.
+- **Any other invalid input:** left in the field for the existing
+  field-level validator to describe at review time; the paste guard does not
+  produce a redundant second message for these.
+
+Normal typing and autofill of valid addresses are unaffected. Federation
+(`name*domain`) values bypass the classifier only after the secret-key check
+passes, and only for a well-formed `name*domain` (non-empty parts on both
+sides of `*`). The paste guard is UI-only defence; `buildSendTransaction`
+and the signed-XDR path remain the authoritative gates and do not change.
 
 ## If the user's device is compromised
 
@@ -231,6 +263,10 @@ encryption completes. Sensitive form fields (passwords, secret-key inputs,
 and one-time secret displays) also register with `useSensitiveField`
 (`components/useSensitiveField.ts`) so they are cleared on `visibilitychange`
 (hidden), `pagehide`, and wallet lock.
+encryption completes. The destination paste guard (`classifyDestinationInput`)
+is an earlier line of defence: a detected secret seed is cleared from the
+field before it ever reaches React state, so it cannot appear in component
+state snapshots, React DevTools, error reports, or the network layer.
 
 ## Out of scope for this phase
 
@@ -282,7 +318,10 @@ can clear site data at any time.
 ## Open considerations (good contributions)
 
 - A transaction preview hash so users can cross-check what they sign.
-- Address-book / memo protection against look-alike strkeys.
+- Address-book / memo protection against look-alike strkeys remains open.
+  Receive, send review, trustline, and account identity surfaces now group
+  valid account addresses to make manual comparison easier; grouping is a
+  visual aid, not automated look-alike detection.
 - A professional review of `lib/wallet/` before any mainnet use.
 - Optional WebAuthn/passkey wrapping of the keystore password.
 

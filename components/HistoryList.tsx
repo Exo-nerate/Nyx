@@ -1,10 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
-
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Card, CardTitle } from "./ui/Card";
 import { Badge } from "./ui/Badge";
 import { Button } from "./ui/Button";
+import { Dialog } from "./ui/Dialog";
+import { Input } from "./ui/Input";
 import { ExternalLink } from "./ui/ExternalLink";
 import { HistoryDetail, formatOperationTypeLabel } from "./HistoryDetail";
 import { useWallet } from "./WalletProvider";
@@ -16,7 +17,20 @@ import {
   type HistoryOperationEntry,
 } from "../lib/stellar/history";
 import type { HistoryEntry } from "../lib/stellar/payments";
+import {
+  browserHistoryNotesStore,
+  HistoryNoteError,
+  MAX_NOTE_LENGTH,
+  MAX_TAGS,
+  type HistoryNote,
+} from "../lib/history-notes";
+import { useConnectivity } from "./ConnectivityProvider";
 import { friendlyErrorMessage } from "../lib/errors";
+import {
+  mergeTrackedIntoHistory,
+  retireReconciledTransactions,
+} from "../lib/stellar/tx-tracker";
+import { useTxTracker } from "./useTxTracker";
 import { formatHistoryReceipt } from "../lib/history/receipt";
 import {
   formatAbsoluteHistoryTime,
@@ -24,6 +38,28 @@ import {
   groupHistoryEntries,
 } from "../lib/history/grouping";
 import { deriveAccountLifecycle, describeLifecycleError } from "../lib/stellar/lifecycle";
+import {
+  formatAssetLabel,
+  formatStroops,
+  summariseHistory,
+  type HistorySummary,
+} from "../lib/history/summary";
+
+type FormError = { field: "note" | "tags" | "form"; message: string } | null;
+
+function toFormError(e: unknown): FormError {
+  if (!(e instanceof HistoryNoteError)) {
+    return {
+      field: "form",
+      message: e instanceof Error ? e.message : "Your note could not be saved.",
+    };
+  }
+  if (e.code === "note-too-long") return { field: "note", message: e.message };
+  if (e.code === "too-many-tags" || e.code === "tag-too-long") {
+    return { field: "tags", message: e.message };
+  }
+  return { field: "form", message: e.message };
+}
 
 function formatRowHeadline(entry: HistoryOperationEntry): string {
   const asset = entry.assetCode === "native" ? "XLM" : entry.assetCode;
@@ -103,11 +139,16 @@ export function HistoryList({
   /** Optional counter incremented by the dashboard when a refresh is requested. */
   refreshSignal?: number;
 } = {}) {
-  const { publicKey, status, friendlyError, notFunded, balances, reserve, refresh } =
+  const { publicKey, status, friendlyError, notFunded, balances, reserve, refresh, liveEvents } =
     useWallet();
+  const { snapshot, checkNow } = useConnectivity();
+  const connectivityBlocked =
+    snapshot.state === "offline" ||
+    (snapshot.state === "degraded" && snapshot.reason !== "slow");
   // Merged-while-viewing detection for this view (see lifecycle.ts).
   const [wasFunded, setWasFunded] = useState(false);
   const [entries, setEntries] = useState<HistoryOperationEntry[]>([]);
+  const { entries: tracked, refresh: refreshTracked } = useTxTracker();
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [hasLoadedOnce, setHasLoadedOnce] = useState(false);
   const [loadingInitial, setLoadingInitial] = useState(false);
@@ -120,6 +161,118 @@ export function HistoryList({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [fallback, setFallback] = useState<{ id: string; text: string } | null>(null);
   const [announcement, setAnnouncement] = useState("");
+  const network = stellarConfig.name;
+  const store = useMemo(() => browserHistoryNotesStore(), []);
+  const [notes, setNotes] = useState<Record<string, HistoryNote>>({});
+  const [hasAnyNotes, setHasAnyNotes] = useState(false);
+  const [notesUnreadable, setNotesUnreadable] = useState(false);
+  const [statusMessage, setStatusMessage] = useState("");
+  const [editing, setEditing] = useState<HistoryOperationEntry | null>(null);
+  const [draftNote, setDraftNote] = useState("");
+  const [draftTags, setDraftTags] = useState("");
+  const [formError, setFormError] = useState<FormError>(null);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [lastSession, setLastSession] = useState(`${publicKey ?? ""}:${network}`);
+  const session = `${publicKey ?? ""}:${network}`;
+  if (session !== lastSession) {
+    setLastSession(session);
+    setEditing(null);
+    setConfirmClear(false);
+    setStatusMessage("");
+  }
+  const reloadNotes = useCallback(
+    (account: string) => {
+      if (!store) return;
+      setNotes(store.list(account, network));
+      setHasAnyNotes(store.hasAny());
+      setNotesUnreadable(store.status() === "unreadable");
+    },
+    [store, network]
+  );
+
+  // Load this account + network's notes whenever the session changes.
+  useEffect(() => {
+    if (publicKey && store) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- reading notes from localStorage (external system) on account change
+      setNotes(store.list(publicKey, network));
+      setHasAnyNotes(store.hasAny());
+      setNotesUnreadable(store.status() === "unreadable");
+    } else {
+      setNotes({});
+      setHasAnyNotes(false);
+      setNotesUnreadable(false);
+    }
+  }, [publicKey, network, store]);
+
+  const closeEditor = useCallback(() => {
+    setEditing(null);
+    setFormError(null);
+  }, []);
+
+  const closeClearConfirm = useCallback(() => {
+    setConfirmClear(false);
+  }, []);
+
+  const openEditor = (entry: HistoryOperationEntry) => {
+    const existing = notes[entry.hash];
+    setDraftNote(existing?.note ?? "");
+    setDraftTags(existing?.tags.join(", ") ?? "");
+    setFormError(null);
+    setEditing(entry);
+  };
+
+  const saveNote = () => {
+    if (!store || !publicKey || !editing) return;
+    try {
+      const hadUnreadable = store.status() === "unreadable";
+      store.save(
+        { account: publicKey, network, hash: editing.hash },
+        { note: draftNote, tags: draftTags.split(",") }
+      );
+      reloadNotes(publicKey);
+      setStatusMessage(
+        hadUnreadable
+          ? "Private note saved in this browser. Unreadable old notes were kept in a backup."
+          : "Private note saved in this browser."
+      );
+      closeEditor();
+    } catch (e) {
+      setFormError(toFormError(e));
+    }
+  };
+
+  const deleteNote = () => {
+    if (!store || !publicKey || !editing) return;
+    try {
+      const hadUnreadable = store.status() === "unreadable";
+      store.remove({ account: publicKey, network, hash: editing.hash });
+      reloadNotes(publicKey);
+      setStatusMessage(
+        hadUnreadable
+          ? "Private note deleted. Unreadable old notes were kept in a backup."
+          : "Private note deleted."
+      );
+      closeEditor();
+    } catch (e) {
+      setFormError(toFormError(e));
+    }
+  };
+
+  const clearAllNotes = () => {
+    if (!store || !publicKey) return;
+    try {
+      store.clearAll();
+      reloadNotes(publicKey);
+      setConfirmClear(false);
+      setStatusMessage("All private notes cleared from this browser.");
+    } catch (e) {
+      setConfirmClear(false);
+      setStatusMessage(e instanceof Error ? e.message : "Notes could not be cleared.");
+    }
+  };
+
+  const editingNote = editing ? notes[editing.hash] : undefined;
+
 
   const activeAccountRef = useRef<string | null>(publicKey);
   const initialRequestId = useRef(0);
@@ -231,6 +384,7 @@ export function HistoryList({
         added = reconciled.addedCount;
         return reconciled.entries;
       });
+      if (retireReconciledTransactions(page.entries.map((e) => e.hash), { network: stellarConfig.name, account: publicKey }).length > 0) refreshTracked();
       setAnnouncement(
         added > 0
           ? `Activity refreshed. ${added} new ${added === 1 ? "entry" : "entries"} added.`
@@ -245,7 +399,7 @@ export function HistoryList({
     } finally {
       if (id === refreshRequestId.current) setRefreshing(false);
     }
-  }, [publicKey, notFunded, refreshing, loadInitial, formatError]);
+  }, [publicKey, notFunded, refreshing, loadInitial, formatError, refreshTracked]);
 
   useEffect(() => {
     if (!notFunded && (reserve !== null || balances.length > 0)) {
@@ -281,6 +435,14 @@ export function HistoryList({
     }
   }, [refreshSignal, publicKey, notFunded, refreshHead]);
 
+  const lastLiveCount = useRef(0);
+  useEffect(() => {
+    if (liveEvents.length > lastLiveCount.current && publicKey && !notFunded) {
+      lastLiveCount.current = liveEvents.length;
+      void refreshHead();
+    }
+  }, [liveEvents.length, publicKey, notFunded, refreshHead]);
+
   const copyReceipt = async (entry: HistoryOperationEntry) => {
     const text = formatHistoryReceipt(toReceiptEntry(entry), {
       accountAddress: publicKey ?? undefined,
@@ -306,8 +468,24 @@ export function HistoryList({
     );
   };
 
+  // Recomputed only when a page lands or the account changes, so hundreds of
+  // loaded rows don't re-summarise on every render.
+  const summary = useMemo(
+    () => summariseHistory(entries, { accountId: publicKey ?? undefined }),
+    [entries, publicKey]
+  );
+
   if (!publicKey) return null;
-  const groups = groupHistoryEntries(entries);
+  const shownEntries: HistoryOperationEntry[] = mergeTrackedIntoHistory(
+    entries as HistoryEntry[],
+    tracked,
+    publicKey
+  ).map((entry) =>
+    "operationType" in entry
+      ? (entry as HistoryOperationEntry)
+      : { ...entry, operationType: "payment" }
+  );
+  const groups = groupHistoryEntries(shownEntries);
 
   const lifecycle = deriveAccountLifecycle({
     notFunded,
@@ -342,7 +520,42 @@ export function HistoryList({
           </Button>
         )}
       </div>
-      <p className="mb-3 text-xs text-dim">
+      {(initialError || connectivityBlocked) && (
+        <div role="status" aria-live="polite" className="mb-3 rounded-xl border border-danger/30 bg-danger/5 px-3 py-2 text-sm text-danger dark:text-danger-dark">
+          <p>{initialError ? `Could not load activity. ${initialError}` : "You are offline or Stellar is unreachable. Activity may be out of date."}</p>
+          <div className="mt-2"><Button variant="secondary" onClick={() => { if (snapshot.state !== "online") checkNow(); void refreshHead(); }} disabled={refreshing}>{refreshing ? "Retrying…" : "Retry"}</Button></div>
+        </div>
+      )}
+      {!initialError && !connectivityBlocked && snapshot.state === "degraded" && (
+        <p role="status" aria-live="polite" className="mb-3 text-sm text-dim dark:text-dim-dark">Your connection to Stellar is slow. Activity may take longer to load.</p>
+      )}
+      <p className="mb-3 text-xs text-dim dark:text-dim-dark">
+        Private notes and tags are stored as plain text in this browser only. Anyone
+        with access to this browser profile can read them. They stay after you lock or
+        log out, and are never sent to the network.
+      </p>
+      {store && (
+        <div className="mb-3">
+          <Button variant="ghost" type="button" onClick={() => setConfirmClear(true)} disabled={!hasAnyNotes}>
+            Clear all notes
+          </Button>
+        </div>
+      )}
+      {store && notesUnreadable && (
+        <p role="alert" className="mb-3 text-xs text-danger dark:text-danger-dark">
+          Stored notes in this browser could not be read (corrupt data or an unknown
+          version). They are not shown. A backup is kept before new notes replace them.
+        </p>
+      )}
+      {!store && (
+        <p className="mb-3 text-xs text-dim dark:text-dim-dark">
+          Browser storage is unavailable, so private notes cannot be kept on this device.
+        </p>
+      )}
+      <p role="status" aria-live="polite" className={statusMessage ? "mb-3 text-sm text-success dark:text-success-dark" : "sr-only"}>
+        {statusMessage}
+      </p>
+      <p className="mb-3 text-xs text-dim dark:text-dim-dark">
         Copy receipt shares that one payment&apos;s amount and counterparty with whoever
         you send it to. It does not include your balance or other activity.
       </p>
@@ -352,11 +565,11 @@ export function HistoryList({
 
       {notFunded && (
         <div
-          className="mb-3 rounded-xl border border-blush-200 bg-blush-50 px-3 py-2"
+          className="mb-3 rounded-xl border border-blush-200 bg-blush-50 dark:border-blush-800 dark:bg-blush-900 px-3 py-2"
           role={lifecycle.state === "merged-closed" ? "alert" : "status"}
         >
-          <p className="text-sm font-medium text-ink">{lifecycle.headline}</p>
-          <p className="mt-1 text-sm text-dim">
+          <p className="text-sm font-medium text-ink dark:text-ink-dark">{lifecycle.headline}</p>
+          <p className="mt-1 text-sm text-dim dark:text-dim-dark">
             {entries.length > 0
               ? "The activity below is the last history loaded from Horizon before the account disappeared; it may no longer be current. Nyx will not invent newer rows."
               : "There is no Horizon history to show for an account that does not exist on this network yet. If you just funded it, Horizon may still be catching up."}
@@ -377,7 +590,7 @@ export function HistoryList({
           role="alert"
           className="mb-3 rounded-xl border border-danger/30 bg-danger/5 p-3"
         >
-          <p className="text-sm text-danger">{initialError}</p>
+          <p className="text-sm text-danger dark:text-danger-dark">{initialError}</p>
           <div className="mt-2">
             <Button
               variant="secondary"
@@ -391,24 +604,26 @@ export function HistoryList({
       )}
 
       {loadingInitial && entries.length === 0 && !notFunded && (
-        <p className="mt-2 text-center text-xs text-dim" role="status">
+        <p className="mt-2 text-center text-xs text-dim dark:text-dim-dark" role="status">
           Loading activity…
         </p>
       )}
 
-      {entries.length === 0 && !loadingInitial && !initialError && !notFunded ? (
-        <p className="text-sm text-dim">No transactions yet on this account.</p>
-      ) : entries.length === 0 ? null : (
+      {entries.length > 0 && (
+        <HistorySummaryView summary={summary} hasMore={nextCursor !== null} />
+      )}
+      {shownEntries.length === 0 && !loadingInitial && !initialError && !notFunded ? (        <p className="text-sm text-dim dark:text-dim-dark">No transactions yet on this account.</p>
+      ) : shownEntries.length === 0 ? null : (
         <div className="flex flex-col gap-5">
           {groups.map((group) => (
             <section key={group.key} aria-labelledby={`history-group-${group.key}`}>
               <h3
                 id={`history-group-${group.key}`}
-                className="mb-1 text-xs font-semibold uppercase tracking-wide text-dim"
+                className="mb-1 text-xs font-semibold uppercase tracking-wide text-dim dark:text-dim-dark"
               >
                 {group.label}
               </h3>
-              <ul className="divide-y divide-blush-200">
+              <ul className="divide-y divide-blush-200 dark:divide-blush-800">
                 {group.entries.map((entry) => {
                   const expanded = expandedIds.includes(entry.id);
                   const headline = formatRowHeadline(entry);
@@ -432,10 +647,10 @@ export function HistoryList({
                             <p
                               className={`break-words text-sm font-medium ${
                                 !entry.successful
-                                  ? "text-danger"
+                                  ? "text-danger dark:text-danger-dark"
                                   : entry.direction === "received"
-                                    ? "text-success"
-                                    : "text-ink"
+                                    ? "text-success dark:text-success-dark"
+                                    : "text-ink dark:text-ink-dark"
                               }`}
                             >
                               {headline}
@@ -453,9 +668,23 @@ export function HistoryList({
                             </Badge>
                           </div>
                           {subline && (
-                            <p className="mt-0.5 break-words text-xs text-dim">
+                            <p className="mt-0.5 break-words text-xs text-dim dark:text-dim-dark">
                               {subline}
                             </p>
+                          )}
+                          {notes[entry.hash] && (
+                            <div className="mt-1.5 flex flex-col gap-1">
+                              {notes[entry.hash].note && (
+                                <p className="whitespace-pre-wrap break-words text-xs text-ink dark:text-ink-dark">{notes[entry.hash].note}</p>
+                              )}
+                              {notes[entry.hash].tags.length > 0 && (
+                                <div className="flex flex-wrap gap-1">
+                                  {notes[entry.hash].tags.map((tag) => (
+                                    <Badge key={tag} tone="blush">#{tag}</Badge>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
                           )}
                         </div>
                         <div className="flex shrink-0 flex-col items-end gap-1">
@@ -464,7 +693,7 @@ export function HistoryList({
                             tabIndex={0}
                             title={formatAbsoluteHistoryTime(entry.createdAt)}
                             aria-label={formatAbsoluteHistoryTime(entry.createdAt)}
-                            className="text-xs text-dim"
+                            className="text-xs text-dim dark:text-dim-dark"
                           >
                             {formatRelativeHistoryTime(entry.createdAt)}
                           </time>
@@ -503,6 +732,16 @@ export function HistoryList({
                             >
                               {copiedId === entry.id ? "Copied" : "Copy receipt"}
                             </button>
+                            {store && entry.hash && (
+                              <button
+                                type="button"
+                                onClick={() => openEditor(entry)}
+                                aria-label={notes[entry.hash] ? `Edit private note for transaction ${entry.hash.slice(0, 8)}…` : `Add private note for transaction ${entry.hash.slice(0, 8)}…`}
+                                className="inline-flex min-h-[2rem] items-center rounded-lg px-1.5 text-xs font-medium text-blush-700 underline underline-offset-2 hover:bg-blush-100"
+                              >
+                                {notes[entry.hash] ? "Edit note" : "Add note"}
+                              </button>
+                            )}
                           </div>
                         </div>
                       </div>
@@ -519,7 +758,7 @@ export function HistoryList({
                         <div className="mt-2 w-full">
                           <label
                             htmlFor={`receipt-${entry.id}`}
-                            className="text-xs text-dim"
+                            className="text-xs text-dim dark:text-dim-dark"
                           >
                             Receipt text. Select it and copy:
                           </label>
@@ -530,7 +769,7 @@ export function HistoryList({
                             rows={10}
                             autoFocus
                             onFocus={(e) => e.currentTarget.select()}
-                            className="mt-1 w-full rounded-xl border border-blush-200 bg-white p-2 font-mono text-xs text-ink"
+                            className="mt-1 w-full rounded-xl border border-blush-200 bg-white p-2 font-mono text-xs text-ink dark:text-ink-dark"
                           />
                         </div>
                       )}
@@ -548,7 +787,7 @@ export function HistoryList({
           role="alert"
           className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-danger/30 bg-danger/5 p-3"
         >
-          <p className="text-xs text-danger">
+          <p className="text-xs text-danger dark:text-danger-dark">
             Could not load older activity: {loadMoreError}
           </p>
           <Button
@@ -576,10 +815,229 @@ export function HistoryList({
       )}
 
       {atEndOfHistory && !notFunded && (
-        <p className="mt-4 text-center text-xs text-dim" role="status">
+        <p className="mt-4 text-center text-xs text-dim dark:text-dim-dark" role="status">
           You&apos;ve reached the beginning of this account&apos;s history.
         </p>
       )}
+      <Dialog
+        open={editing !== null}
+        onClose={closeEditor}
+        labelledBy="history-note-dialog-title"
+        describedBy="history-note-dialog-summary"
+      >
+        <h2 id="history-note-dialog-title" className="text-base font-semibold text-ink">
+          {editingNote ? "Edit private note" : "Add private note"}
+        </h2>
+        <p id="history-note-dialog-summary" className="mt-1 text-xs text-dim">
+          This note and its tags are stored as plain text in this browser only, and stay
+          after lock or logout. Anyone with this browser profile can read them. They are
+          never sent to Horizon or any network. Transaction{" "}
+          <span className="font-mono">{editing?.hash.slice(0, 8)}…</span>
+        </p>
+        <form
+          className="mt-4 flex flex-col gap-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            saveNote();
+          }}
+        >
+          <div className="flex flex-col gap-1">
+            <label htmlFor="history-note-text" className="text-sm font-medium text-ink">
+              Private note
+            </label>
+            <textarea
+              id="history-note-text"
+              rows={3}
+              value={draftNote}
+              onChange={(e) => setDraftNote(e.target.value)}
+              aria-invalid={formError?.field === "note" ? true : undefined}
+              aria-describedby={
+                formError?.field === "note"
+                  ? "history-note-text-error"
+                  : "history-note-hint"
+              }
+              placeholder="e.g. rent test"
+              className={`rounded-xl border bg-white px-3 py-2 text-sm text-ink outline-none transition-colors placeholder:text-dim/60 focus:ring-2 focus:ring-blush-400 ${
+                formError?.field === "note" ? "border-danger" : "border-blush-200"
+              }`}
+            />
+            <p id="history-note-hint" className="text-xs text-dim">
+              {draftNote.trim().length}/{MAX_NOTE_LENGTH} characters. Saved as plain text
+              in this browser only.
+            </p>
+            {formError?.field === "note" && (
+              <p
+                id="history-note-text-error"
+                role="alert"
+                className="text-xs text-danger"
+              >
+                {formError.message}
+              </p>
+            )}
+          </div>
+          <Input
+            id="history-note-tags"
+            label="Tags"
+            placeholder="rent, test"
+            value={draftTags}
+            onChange={(e) => setDraftTags(e.target.value)}
+            hint={`Up to ${MAX_TAGS} tags, separated by commas.`}
+            error={formError?.field === "tags" ? formError.message : undefined}
+          />
+          {formError?.field === "form" && (
+            <p role="alert" className="text-xs text-danger">
+              {formError.message}
+            </p>
+          )}
+          <div className="flex flex-wrap justify-end gap-2">
+            {editingNote && (
+              <Button
+                type="button"
+                variant="ghost"
+                className="text-danger"
+                onClick={deleteNote}
+              >
+                Delete note
+              </Button>
+            )}
+            <Button type="button" variant="secondary" onClick={closeEditor}>
+              Cancel
+            </Button>
+            <Button type="submit">Save note</Button>
+          </div>
+        </form>
+      </Dialog>
+
+      <Dialog
+        open={confirmClear}
+        onClose={closeClearConfirm}
+        labelledBy="clear-notes-dialog-title"
+        describedBy="clear-notes-dialog-summary"
+      >
+        <h2 id="clear-notes-dialog-title" className="text-base font-semibold text-ink">
+          Clear all private notes?
+        </h2>
+        <p id="clear-notes-dialog-summary" className="mt-2 text-sm text-ink">
+          This removes every private note and tag stored in this browser for all accounts,
+          networks, and history entries. Your wallet, keys, and funds are not affected.
+        </p>
+        <div className="mt-5 flex justify-end gap-2">
+          <Button variant="secondary" onClick={closeClearConfirm}>
+            Cancel
+          </Button>
+          <Button variant="danger" onClick={clearAllNotes}>
+            Clear all notes
+          </Button>
+        </div>
+      </Dialog>
     </Card>
+  );
+}
+
+function plural(count: number, one: string, many: string): string {
+  return `${count} ${count === 1 ? one : many}`;
+}
+
+/**
+ * Monthly in/out/net per asset over the loaded rows only. Amounts are in
+ * each asset's own units; nothing here is a price or fiat value.
+ */
+function HistorySummaryView({
+  summary,
+  hasMore,
+}: {
+  summary: HistorySummary;
+  hasMore: boolean;
+}) {
+  const { months, totalEntries, skippedCount } = summary;
+  return (
+    <section aria-labelledby="history-summary-title" className="mb-5">
+      <h3
+        id="history-summary-title"
+        className="mb-1 text-xs font-semibold uppercase tracking-wide text-dim dark:text-dim-dark"
+      >
+        Monthly summary
+      </h3>
+      <p className="mb-3 text-xs text-dim dark:text-dim-dark" aria-live="polite">
+        Covers {plural(totalEntries, "loaded entry", "loaded entries")} across{" "}
+        {plural(months.length, "month", "months")}.{" "}
+        {hasMore
+          ? "Older activity isn't included yet; Load more extends the summary."
+          : "This is all the payment history for this account."}{" "}
+        Totals are in each asset&apos;s own units, not a currency value.
+        {skippedCount > 0
+          ? ` ${plural(skippedCount, "entry", "entries")} could not be read and ${skippedCount === 1 ? "is" : "are"} left out.`
+          : ""}
+      </p>
+      <div className="flex flex-col gap-4">
+        {months.map((month) => (
+          <div key={month.key}>
+            <table className="w-full text-left text-sm">
+              <caption className="mb-1 text-left text-sm font-medium text-ink dark:text-ink-dark">
+                {month.label}
+              </caption>
+              <thead>
+                <tr className="text-xs text-dim dark:text-dim-dark">
+                  <th scope="col" className="py-1 font-medium">
+                    Asset
+                  </th>
+                  <th scope="col" className="py-1 text-right font-medium">
+                    Received
+                  </th>
+                  <th scope="col" className="py-1 text-right font-medium">
+                    Sent
+                  </th>
+                  <th scope="col" className="py-1 text-right font-medium">
+                    Net
+                  </th>
+                  <th scope="col" className="py-1 text-right font-medium">
+                    Entries
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-blush-200 dark:divide-blush-800">
+                {month.assets.map((asset) => (
+                  <tr key={asset.key}>
+                    <th scope="row" className="py-1 font-medium text-ink dark:text-ink-dark">
+                      <span title={asset.assetIssuer}>{formatAssetLabel(asset)}</span>
+                    </th>
+                    <td className="py-1 text-right text-success dark:text-success-dark">
+                      {formatStroops(asset.receivedStroops)}
+                    </td>
+                    <td className="py-1 text-right text-ink dark:text-ink-dark">
+                      {formatStroops(asset.sentStroops)}
+                    </td>
+                    <td className="py-1 text-right text-ink dark:text-ink-dark">
+                      {asset.netStroops > 0n ? "+" : ""}
+                      {formatStroops(asset.netStroops)}
+                    </td>
+                    <td className="py-1 text-right text-dim dark:text-dim-dark">{asset.entryCount}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {(month.selfPaymentCount > 0 || month.failedCount > 0) && (
+              <ul className="mt-1 text-xs text-dim dark:text-dim-dark">
+                {month.assets
+                  .filter((asset) => asset.selfPaymentCount > 0)
+                  .map((asset) => (
+                    <li key={`self-${asset.key}`}>
+                      Self-payments, not counted as received or sent:{" "}
+                      {plural(asset.selfPaymentCount, "entry", "entries")} moving{" "}
+                      {formatStroops(asset.selfPaymentStroops)} {formatAssetLabel(asset)}
+                    </li>
+                  ))}
+                {month.failedCount > 0 && (
+                  <li>
+                    Failed, excluded from totals:{" "}
+                    {plural(month.failedCount, "entry", "entries")}
+                  </li>
+                )}
+              </ul>
+            )}
+          </div>
+        ))}
+      </div>
+    </section>
   );
 }

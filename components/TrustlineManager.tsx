@@ -1,13 +1,19 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { AssetDetail } from "./AssetDetail";
 import { Card, CardTitle } from "./ui/Card";
 import { Button } from "./ui/Button";
 import { Input } from "./ui/Input";
+import { FormErrorSummary } from "./ui/FormErrorSummary";
 import { Badge } from "./ui/Badge";
+import { HideZeroToggle, PinToggle } from "./AssetPreferenceControls";
 import { useWallet } from "./WalletProvider";
+import { useConnectivity } from "./ConnectivityProvider";
+import { connectivityGuidance } from "../lib/connectivity";
+import { applyHideZero, assetKeyOf, orderBalances } from "../lib/assets/preferences";
+import { useAssetPreferences } from "./useAssetPreferences";
 import {
   buildAddTrustlineTransaction,
   buildRemoveTrustlineTransaction,
@@ -33,6 +39,8 @@ import {
 } from "../lib/stellar/asset-metadata";
 import { AssetSearch } from "./AssetSearch";
 import { TrustlineLimitsDashboard } from "./TrustlineLimitsDashboard";
+import { AddressFingerprint } from "./AddressFingerprint";
+import { PriceHistory } from "./PriceHistory";
 
 /**
  * Async issuer-metadata enrichment (issue #45). Rendering never waits on
@@ -145,6 +153,7 @@ export function TrustlineManager() {
     fetchedAt,
   } = useWallet();
 
+  const { prefs, togglePin, setHideZero } = useAssetPreferences(publicKey);
   const [code, setCode] = useState("");
   const [issuer, setIssuer] = useState("");
   const [debouncedCode, setDebouncedCode] = useState("");
@@ -154,6 +163,7 @@ export function TrustlineManager() {
   // the builder still always uses the unlimited limit.
   const [limit, setLimit] = useState("");
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const errorSummaryRef = useRef<HTMLDivElement>(null);
   const [pending, setPending] = useState<"add" | string | null>(null);
   const [result, setResult] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -214,10 +224,17 @@ export function TrustlineManager() {
       }),
     [publicKey, balances, reserve, notFunded, code, issuer, fetchedAt]
   );
+  const { snapshot } = useConnectivity();
+  const guidance = connectivityGuidance(snapshot);
+  const submissionBlocked = guidance.level === "block";
 
   if (!publicKey) return null; // pre-unlock render; the gate routes locked sessions away
 
   const issued = balances.filter((b) => b.assetCode !== "native");
+  const { visible: visibleIssued, hiddenCount } = applyHideZero(
+    orderBalances(issued, prefs.pinned),
+    prefs
+  );
   const showPreflight =
     notFunded || debouncedCode.trim() !== "" || debouncedIssuer.trim() !== "";
 
@@ -261,6 +278,10 @@ export function TrustlineManager() {
   const addTrustline = async () => {
     setError(null);
     setResult(null);
+    if (submissionBlocked) {
+      setError(guidance.message);
+      return;
+    }
     const errs: Record<string, string> = {};
     if (!isValidAssetCode(code)) {
       errs.code = "Asset code must be 1-12 alphanumeric characters.";
@@ -274,7 +295,10 @@ export function TrustlineManager() {
       if (limitError) errs.limit = limitError;
     }
     setFieldErrors(errs);
-    if (Object.keys(errs).length > 0) return;
+    if (Object.keys(errs).length > 0) {
+      setTimeout(() => errorSummaryRef.current?.focus(), 0);
+      return;
+    }
     if (!account) {
       setError(`${lifecycle.headline}. ${lifecycle.action}`);
       return;
@@ -310,6 +334,10 @@ export function TrustlineManager() {
     if (!account || !publicKey) return;
     setError(null);
     setResult(null);
+    if (submissionBlocked) {
+      setError(guidance.message);
+      return;
+    }
     setPending(assetIssuer);
     try {
       const tx = buildRemoveTrustlineTransaction({
@@ -357,88 +385,122 @@ export function TrustlineManager() {
           </div>
         </Card>
       )}
+      {guidance.message && (
+        <p
+          role="status"
+          aria-live="polite"
+          className={`rounded-xl border px-4 py-3 text-sm ${
+            submissionBlocked
+              ? "border-danger/30 bg-danger/5 text-danger"
+              : "border-blush-200 bg-blush-50 text-ink"
+          }`}
+        >
+          {guidance.message}
+        </p>
+      )}
       <Card>
         <CardTitle>Existing trustlines</CardTitle>
         {status === "loading" && <p className="mb-2 text-xs text-dim">Refreshing…</p>}
         {issued.length === 0 ? (
           <p className="text-sm text-dim">This account trusts no custom assets yet.</p>
         ) : (
-          <ul className="divide-y divide-blush-200">
-            {issued.map((b) => {
-              const blocked = lifecycle.blockedTrustlineRemovals.find(
-                (entry) =>
-                  entry.assetCode === b.assetCode && entry.assetIssuer === b.assetIssuer
-              );
-              const zero = !blocked;
-              return (
-                <li
-                  key={b.assetIssuer}
-                  className="flex flex-wrap items-center justify-between gap-2 py-3"
-                >
-                  <div className="min-w-0">
-                    <p className="text-sm font-medium text-ink">{b.assetCode}</p>
-                    <p className="truncate font-mono text-xs text-dim">{b.assetIssuer}</p>
-                    <AssetMetadataDetails
-                      code={b.assetCode}
-                      metadata={
-                        b.assetIssuer
-                          ? assetMetadata.get(
-                              assetMetadataKey(b.assetCode, b.assetIssuer)
-                            )
-                          : undefined
-                      }
-                    />
-                  </div>
-                  <div className="flex items-center gap-3">
-                    <span className="text-sm text-ink">{b.total}</span>
-                    <Button
-                      variant="ghost"
-                      className="min-h-[var(--nyx-control-min-height)]"
-                      onClick={() => setSelectedAsset(b)}
-                      aria-label={`View ${b.assetCode} asset details`}
-                    >
-                      Details
-                    </Button>
-                    {zero ? (
-                      confirmRemove === b.assetIssuer ? (
-                        <div className="flex items-center gap-2">
-                          <span className="text-xs text-danger">Remove for good?</span>
+          <>
+            <HideZeroToggle
+              hideZero={prefs.hideZero}
+              hiddenCount={hiddenCount}
+              onChange={setHideZero}
+            />
+            <ul className="divide-y divide-blush-200">
+              {visibleIssued.map((b) => {
+                const blocked = lifecycle.blockedTrustlineRemovals.find(
+                  (entry) =>
+                    entry.assetCode === b.assetCode && entry.assetIssuer === b.assetIssuer
+                );
+                const zero = !blocked;
+                return (
+                  <li
+                    key={b.assetIssuer}
+                    className="flex flex-wrap items-center justify-between gap-2 py-3"
+                  >
+                    <div className="min-w-0">
+                      <p className="flex items-center gap-2 text-sm font-medium text-ink">
+                        {b.assetCode}
+                        <PinToggle
+                          code={b.assetCode}
+                          issuer={b.assetIssuer}
+                          pinned={prefs.pinned.includes(assetKeyOf(b))}
+                          onToggle={() => togglePin(assetKeyOf(b))}
+                        />
+                      </p>
+                      {b.assetIssuer && (
+                        <AddressFingerprint
+                          address={b.assetIssuer}
+                          compact
+                          className="max-w-[13rem]"
+                        />
+                      )}
+                      <AssetMetadataDetails
+                        code={b.assetCode}
+                        metadata={
+                          b.assetIssuer
+                            ? assetMetadata.get(
+                                assetMetadataKey(b.assetCode, b.assetIssuer)
+                              )
+                            : undefined
+                        }
+                      />
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <span className="text-sm text-ink">{b.total}</span>
+                      <Button
+                        variant="ghost"
+                        className="min-h-[var(--nyx-control-min-height)]"
+                        onClick={() => setSelectedAsset(b)}
+                        aria-label={`View ${b.assetCode} asset details`}
+                      >
+                        Details
+                      </Button>
+                      {zero ? (
+                        confirmRemove === b.assetIssuer ? (
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs text-danger">Remove for good?</span>
+                            <Button
+                              variant="danger"
+                              onClick={() =>
+                                void removeTrustline(b.assetCode, b.assetIssuer!)
+                              }
+                              disabled={pending !== null || submissionBlocked}
+                            >
+                              {pending === b.assetIssuer ? "Removing…" : "Confirm"}
+                            </Button>
+                            <Button variant="ghost" onClick={() => setConfirmRemove(null)}>
+                              Cancel
+                            </Button>
+                          </div>
+                        ) : (
                           <Button
-                            variant="danger"
-                            onClick={() =>
-                              void removeTrustline(b.assetCode, b.assetIssuer!)
-                            }
-                            disabled={pending !== null}
+                            variant="secondary"
+                            onClick={() => setConfirmRemove(b.assetIssuer!)}
+                            disabled={pending !== null || submissionBlocked}
                           >
-                            {pending === b.assetIssuer ? "Removing…" : "Confirm"}
+                            Remove
                           </Button>
-                          <Button variant="ghost" onClick={() => setConfirmRemove(null)}>
-                            Cancel
-                          </Button>
-                        </div>
+                        )
                       ) : (
-                        <Button
-                          variant="secondary"
-                          onClick={() => setConfirmRemove(b.assetIssuer!)}
-                          disabled={pending !== null}
-                        >
-                          Remove
-                        </Button>
-                      )
-                    ) : (
-                      <span title={blocked?.reason}>
-                        <Badge tone="neutral">
-                          {Number(b.total) > 0
-                            ? `balance ${b.total} — clear it to remove`
-                            : "open offers — cancel to remove"}
-                        </Badge>
-                      </span>
-                    )}
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
+                        <span title={blocked?.reason}>
+                          <Badge tone="neutral">
+                            {Number(b.total) > 0
+                              ? `balance ${b.total} — clear it to remove`
+                              : "open offers — cancel to remove"}
+                          </Badge>
+                        </span>
+                      )}
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          </>
         )}
         <p className="mt-3 text-xs text-dim">
           Each trustline reserves {lifecycle.baseReserve} XLM
@@ -453,6 +515,14 @@ export function TrustlineManager() {
       </Card>
 
       {account && <TrustlineLimitsDashboard account={account} fetchedAt={fetchedAt} />}
+
+      {issued.length > 0 && (
+        <PriceHistory
+          assets={issued
+            .filter((b) => b.assetIssuer)
+            .map((b) => ({ assetCode: b.assetCode, assetIssuer: b.assetIssuer! }))}
+        />
+      )}
 
       <AssetSearch
         onSelect={(selectedCode, selectedIssuer) => {
@@ -479,16 +549,42 @@ export function TrustlineManager() {
 
       <Card>
         <CardTitle>Add a trustline</CardTitle>
-        <div className="flex flex-col gap-4">
+        <form
+          className="flex flex-col gap-4"
+          noValidate
+          onSubmit={(e) => {
+            e.preventDefault();
+            void addTrustline();
+          }}
+        >
+          <FormErrorSummary
+            ref={errorSummaryRef}
+            errors={Object.entries(fieldErrors)
+              .filter(([, message]) => Boolean(message))
+              .map(([field, message]) => ({ fieldId: `trustline-${field}`, message }))}
+          />
           <Input
+            id="trustline-code"
             label="Asset code"
+            required
+            autoComplete="off"
+            autoCapitalize="characters"
+            autoCorrect="off"
+            spellCheck={false}
+            hint="1–12 alphanumeric characters, exactly as the issuer defines it."
             placeholder="USDC"
             value={code}
             onChange={(e) => setCode(e.target.value)}
             error={fieldErrors.code}
           />
           <Input
+            id="trustline-issuer"
             label="Issuer address"
+            required
+            autoComplete="off"
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
             placeholder="G…"
             value={issuer}
             onChange={(e) => setIssuer(e.target.value)}
@@ -496,13 +592,16 @@ export function TrustlineManager() {
             hint="The account that issued the asset. Verify it with the issuer's docs."
           />
           <Input
+            id="trustline-limit"
             label="Trustline limit (optional)"
+            autoComplete="off"
+            inputMode="decimal"
             placeholder="Unlimited"
             value={limit}
             onChange={(e) => setLimit(e.target.value)}
             error={fieldErrors.limit}
             disabled
-            hint="Disabled: custom limits are not wired yet (maintainer-gated, follow-up #204). This build always creates an unlimited trustline."
+            hint="Disabled: custom limits are not wired yet (maintainer-gated, follow-up issue 204). This build always creates an unlimited trustline."
           />
           <p className="text-xs text-dim">Review: {trustlineLimitReviewCopy(limit)}</p>
           {showPreflight && (
@@ -592,10 +691,10 @@ export function TrustlineManager() {
           {result && <p className="text-sm text-success">{result}</p>}
           {error && <p className="text-sm text-danger">{error}</p>}
           <div>
-            <Button
-              onClick={() => void addTrustline()}
+            <Button type="submit"
               disabled={
                 pending !== null ||
+                submissionBlocked ||
                 status === "loading" ||
                 !submitPreflight.canSubmit ||
                 notFunded ||
@@ -607,7 +706,7 @@ export function TrustlineManager() {
               {pending === "add" ? "Signing and submitting…" : "Add trustline"}
             </Button>
           </div>
-        </div>
+        </form>
       </Card>
     </div>
   );
